@@ -38,13 +38,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: cmake -S apps/windows -B build/windows -G "Visual Studio 17 2022" -A x64
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - run: cmake -S apps/windows -B build/windows -G "Visual Studio 17 2022" -A x64 "-DPython3_EXECUTABLE=$env:pythonLocation/python.exe" -DCMAKE_REQUIRE_FIND_PACKAGE_Python3=TRUE
       - run: cmake --build build/windows --config Release --parallel
       - run: ctest --test-dir build/windows -C Release --output-on-failure --no-tests=error
+      - name: Prepare portable command-line tools
+        run: |
+          New-Item -ItemType Directory -Path build/cli
+          Copy-Item -LiteralPath build/windows/Release/timetrace-collector.exe,build/windows/LICENSE.nlohmann-json.txt,LICENSE,protocol/examples/demo.jsonl,docs/06_STORAGE.md -Destination build/cli
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: TimeTrace-Windows-x64
-          path: build/windows/Release/timetrace-collector.exe
+          path: build/cli/
           if-no-files-found: error
           retention-days: 14
 
