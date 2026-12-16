@@ -8,9 +8,20 @@ cmake-build-*/
 **/build/
 local.properties
 *.iml
+__pycache__/
+*.py[cod]
+.kotlin/
+.cxx/
 # private data (never commit activity records)
-segments.jsonl
-*usage*.jsonl
+*.jsonl
+*.sqlite*
+*.db
+*.db-*
+device_id.txt
+report.json
+*.jks
+*.keystore
+keystore.properties
 exports/
 private-data/
 # binaries
