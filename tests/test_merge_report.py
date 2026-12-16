@@ -51,9 +51,6 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(report["unique_ms"], 120_000)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 # A single device can have overlapping lifecycle intervals; these must not
 # inflate its active time, independently of multi-device overlap.
 class SameDeviceTests(unittest.TestCase):
@@ -64,3 +61,7 @@ class SameDeviceTests(unittest.TestCase):
         self.assertEqual(report["device_total_ms"], 90_000)
         self.assertEqual(report["unique_ms"], 90_000)
         self.assertEqual(report["overlap_ms"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -14,6 +14,7 @@ __pycache__/
 .cxx/
 # private data (never commit activity records)
 *.jsonl
+!/protocol/examples/demo.jsonl
 *.sqlite*
 *.db
 *.db-*
