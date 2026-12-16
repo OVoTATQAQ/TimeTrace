@@ -29,4 +29,6 @@ kotlin {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    // The Android JVM stubs do not implement org.json. The APK uses the platform version.
+    testImplementation("org.json:json:20240303")
 }

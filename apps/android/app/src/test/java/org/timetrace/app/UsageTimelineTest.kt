@@ -1,12 +1,30 @@
 package org.timetrace.app
 
 import android.app.usage.UsageEvents.Event
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UsageTimelineTest {
+    @Test fun exportIsOneV1ObjectPerLine() {
+        val segment = Segment("android:org.example.reader", 1792981800000, 1792985400000)
+        val lines = listOf(segment).toJsonl("demo-phone")
+        assertEquals("", emptyList<Segment>().toJsonl("demo-phone"))
+        assertEquals(1, lines.count { it == '\n' })
+        assertTrue(lines.endsWith("\n"))
+        val row = JSONObject(lines)
+        assertEquals(7, row.length())
+        assertEquals(segment.stableId("demo-phone"), row.getString("segment_id"))
+        assertEquals("demo-phone", row.getString("device_id"))
+        assertEquals(segment.appId, row.getString("app_id"))
+        assertEquals(segment.start, row.getLong("start_ms"))
+        assertEquals(segment.end, row.getLong("end_ms"))
+        assertEquals("android_usage_events", row.getString("source"))
+        assertEquals("observed", row.getString("confidence"))
+    }
+
     @Test fun shortSwitchIsNotBridgedOrDoubleCounted() {
         val timeline = UsageTimeline()
         timeline.accept(Event.ACTIVITY_RESUMED, 100, "a")

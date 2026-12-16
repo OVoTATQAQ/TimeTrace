@@ -6,6 +6,7 @@ import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.os.Process
 import android.provider.Settings
@@ -13,13 +14,11 @@ import android.util.AtomicFile
 import android.view.Gravity
 import android.view.ViewGroup
 import android.view.WindowInsets
-import android.os.Build
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -142,7 +141,7 @@ class MainActivity : Activity() {
             try {
                 val end = System.currentTimeMillis()
                 val segments = queryCompletedSegments(end - DAY_MS, end)
-                val lines = toJsonl(segments)
+                val lines = segments.toJsonl(deviceId())
                 check(hasUsageAccess()) { "读取期间使用情况访问权限已关闭。" }
                 val output = snapshot.startWrite()
                 try {
@@ -192,21 +191,6 @@ class MainActivity : Activity() {
             }
         }
         return timeline.completed
-    }
-
-    private fun toJsonl(segments: List<Segment>): String {
-        val device = deviceId()
-        return segments.joinToString(separator = "\n", postfix = if (segments.isEmpty()) "" else "\n") {
-            JSONObject().apply {
-                put("segment_id", it.stableId(device))
-                put("device_id", device)
-                put("app_id", it.appId)
-                put("start_ms", it.start)
-                put("end_ms", it.end)
-                put("source", "android_usage_events")
-                put("confidence", "observed")
-            }.toString()
-        }
     }
 
     private fun exportSnapshot() {

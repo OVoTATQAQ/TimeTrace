@@ -26,4 +26,6 @@ if(BUILD_TESTING)
   add_executable(collector-test tests/collector_test.cpp)
   target_link_libraries(collector-test PRIVATE timetrace-core)
   add_test(NAME collector COMMAND collector-test)
+  add_test(NAME startup-invalid-identity COMMAND ${CMAKE_COMMAND}
+    "-DCOLLECTOR=$<TARGET_FILE:timetrace-collector>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/startup.cmake")
 endif()

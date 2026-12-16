@@ -1,6 +1,7 @@
 package org.timetrace.app
 
 import android.app.usage.UsageEvents.Event
+import org.json.JSONObject
 import java.security.MessageDigest
 
 internal data class Segment(val appId: String, val start: Long, val end: Long) {
@@ -11,6 +12,21 @@ internal data class Segment(val appId: String, val start: Long, val end: Long) {
         return MessageDigest.getInstance("SHA-256")
             .digest(material.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it.toInt() and 255) }
+    }
+}
+
+internal fun List<Segment>.toJsonl(device: String): String = buildString {
+    for (segment in this@toJsonl) {
+        val row = JSONObject().apply {
+            put("segment_id", segment.stableId(device))
+            put("device_id", device)
+            put("app_id", segment.appId)
+            put("start_ms", segment.start)
+            put("end_ms", segment.end)
+            put("source", "android_usage_events")
+            put("confidence", "observed")
+        }
+        append(row.toString()).append('\n')
     }
 }
 

@@ -94,8 +94,7 @@ class ProtocolTests(unittest.TestCase):
     def test_randomized_union_matches_reference(self):
         rng = random.Random(41)
         for _ in range(100):
-            spans = [(rng.randrange(50), rng.randrange(51, 100)) for _ in range(6)]
-            spans += [(rng.randrange(5) + 100, rng.randrange(105, 120))]
+            spans = [tuple(sorted(rng.sample(range(120), 2))) for _ in range(rng.randrange(15))]
             expected = set().union(*(range(a, b) for a, b in spans))
             self.assertEqual(report.union_ms(spans + spans), len(expected))
 
