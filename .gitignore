@@ -12,6 +12,7 @@ __pycache__/
 *.py[cod]
 .kotlin/
 .cxx/
+aqtinstall.log
 # private data (never commit activity records)
 *.jsonl
 !/protocol/examples/demo.jsonl
