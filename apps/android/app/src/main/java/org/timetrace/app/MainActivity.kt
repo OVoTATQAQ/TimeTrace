@@ -4,14 +4,16 @@ import android.app.Activity
 import android.app.AppOpsManager
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Bundle
 import android.os.Process
-import android.util.AtomicFile
-import android.content.ActivityNotFoundException
 import android.provider.Settings
+import android.util.AtomicFile
 import android.view.Gravity
 import android.view.ViewGroup
+import android.view.WindowInsets
+import android.os.Build
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -19,8 +21,8 @@ import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONObject
 import java.io.File
-import java.util.concurrent.Executors
 import java.util.UUID
+import java.util.concurrent.Executors
 
 /**
  * Android collector MVP:
@@ -44,45 +46,61 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val padding = (20 * resources.displayMetrics.density).toInt()
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(28, 28, 28, 28)
+            setPadding(padding, padding, padding, padding)
         }
         val title = TextView(this).apply {
-            text = "TimeTrace Android  ·  采集原型"
+            setText(R.string.title)
             textSize = 22f
         }
         layout.addView(title)
         val notice = TextView(this).apply {
-            text = "只读取应用使用事件，不记录屏幕内容或键盘输入。\n" +
-                    "本版仅手动读取最近 24 小时，未实现自动后台采集。"
+            setText(R.string.notice)
             textSize = 14f
             setPadding(0, 12, 0, 16)
         }
         layout.addView(notice)
-        layout.addView(makeButton("1. 打开使用情况访问授权") {
+        layout.addView(makeButton(getString(R.string.open_settings)) {
             try {
                 startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
             } catch (_: ActivityNotFoundException) {
-                status.text = "请在系统设置中手动找到使用情况访问权限。"
+                status.setText(R.string.settings_unavailable)
             }
         })
-        readButton = makeButton("2. 读取最近 24 小时") { readUsage() }
+        readButton = makeButton(getString(R.string.read_usage)) { readUsage() }
         layout.addView(readButton)
-        exportButton = makeButton("3. 导出活动记录 JSONL") { exportSnapshot() }.apply {
+        exportButton = makeButton(getString(R.string.export_jsonl)) { exportSnapshot() }.apply {
             isEnabled = false
         }
         layout.addView(exportButton)
         status = TextView(this).apply {
-            text = "请先在系统设置中为 TimeTrace 开启『使用情况访问』，再返回这里读取。"
             textSize = 14f
             setPadding(0, 18, 0, 0)
         }
         layout.addView(status)
         val scroll = ScrollView(this)
         scroll.addView(layout)
+        if (Build.VERSION.SDK_INT >= 35) {
+            scroll.setOnApplyWindowInsetsListener { view, insets ->
+                val edges = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                view.setPadding(edges.left, edges.top, edges.right, edges.bottom)
+                insets
+            }
+        }
         setContentView(scroll)
-        exportButton.isEnabled = snapshot.baseFile.length() > 0
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (readButton.isEnabled) {
+            exportButton.isEnabled = snapshot.baseFile.length() > 0
+            if (!hasUsageAccess()) status.setText(R.string.access_required)
+            else if (status.text.isEmpty() || status.text == getString(R.string.access_required)) {
+                status.setText(R.string.access_ready)
+            }
+        }
     }
 
     private fun makeButton(label: String, action: () -> Unit): Button = Button(this).apply {
@@ -97,7 +115,7 @@ class MainActivity : Activity() {
 
     private fun hasUsageAccess(): Boolean {
         val ops = getSystemService(APP_OPS_SERVICE) as AppOpsManager
-        return ops.checkOpNoThrow(
+        return ops.unsafeCheckOpNoThrow(
             AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName
         ) == AppOpsManager.MODE_ALLOWED
     }
@@ -114,10 +132,10 @@ class MainActivity : Activity() {
 
     private fun readUsage() {
         if (!hasUsageAccess()) {
-            status.text = "未获得使用情况访问权限，请先前往系统设置授权。"
+            status.setText(R.string.access_required)
             return
         }
-        status.text = "正在读取应用事件……"
+        status.setText(R.string.reading)
         readButton.isEnabled = false
         exportButton.isEnabled = false
         io.execute {
@@ -140,22 +158,17 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     if (isDestroyed) return@runOnUiThread
                     status.text = buildString {
-                        append("完成：")
-                        append(segments.size)
-                        append(" 个已结束的使用区间。\n\n")
-                        if (segments.isEmpty()) append("未发现完整区间；请实际切换应用并返回重试。\n")
+                        if (segments.isEmpty()) append(getString(R.string.no_data))
+                        else append(getString(R.string.read_count, segments.size))
                         for ((app, duration) in group.take(20)) {
-                            append(app).append(" — ")
-                                .append("%.1f".format(duration / 60_000.0))
-                                .append(" 分钟\n")
+                            append(getString(R.string.row, app, duration / 60_000.0))
                         }
-                        append("\n说明：活跃但尚未结束的区间不会计入；")
-                        append("历史起点之前已打开的应用可能缺少开始事件。")
+                        append(getString(R.string.coverage))
                     }
                 }
-            } catch (ex: Exception) {
+            } catch (_: Exception) {
                 runOnUiThread {
-                    if (!isDestroyed) status.text = "读取失败：${ex.message}。已保留上次快照。"
+                    if (!isDestroyed) status.setText(R.string.read_failed)
                 }
             } finally {
                 runOnUiThread {
@@ -198,7 +211,7 @@ class MainActivity : Activity() {
 
     private fun exportSnapshot() {
         if (snapshot.baseFile.length() == 0L) {
-            Toast.makeText(this, "请先读取活动记录", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, R.string.read_first, Toast.LENGTH_SHORT).show()
             return
         }
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
@@ -209,7 +222,7 @@ class MainActivity : Activity() {
         try {
             startActivityForResult(intent, CREATE_DOCUMENT_REQUEST)
         } catch (_: ActivityNotFoundException) {
-            status.text = "未找到可用的系统文件选择器。"
+            status.setText(R.string.picker_unavailable)
         }
     }
 
@@ -225,9 +238,9 @@ class MainActivity : Activity() {
                     val output = contentResolver.openOutputStream(uri, "wt") ?: error("无法打开导出位置")
                     output.use { input.copyTo(it) }
                 }
-                "导出成功"
-            } catch (ex: Exception) {
-                "导出失败：${ex.message}"
+                R.string.export_ok
+            } catch (_: Exception) {
+                R.string.export_failed
             }
             runOnUiThread { Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show() }
         }
