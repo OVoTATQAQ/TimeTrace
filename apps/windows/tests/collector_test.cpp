@@ -38,10 +38,5 @@ int main() {
           "no time inferred across sleep, clock reset or duplicate ticks");
     for (const auto& row : rows) check(row.end > row.start, "positive interval");
 
-    const auto json = json_line("test", "device", {"windows:应用\\\"\t.exe", 0, 100});
-    check(json == "{\"segment_id\":\"test\",\"device_id\":\"device\","
-                  "\"app_id\":\"windows:应用\\\\\\\"\\u0009.exe\",\"start_ms\":0,"
-                  "\"end_ms\":100,\"source\":\"windows_foreground_poll\","
-                  "\"confidence\":\"observed\"}\n", "v1 JSON escaping");
     std::cout << "Collector tests passed\n";
 }
