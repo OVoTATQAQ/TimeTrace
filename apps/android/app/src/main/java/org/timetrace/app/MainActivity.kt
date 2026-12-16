@@ -7,6 +7,8 @@ import android.app.usage.UsageStatsManager
 import android.content.Intent
 import android.os.Bundle
 import android.os.Process
+import android.util.AtomicFile
+import android.content.ActivityNotFoundException
 import android.provider.Settings
 import android.view.Gravity
 import android.view.ViewGroup
@@ -17,7 +19,7 @@ import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONObject
 import java.io.File
-import java.security.MessageDigest
+import java.util.concurrent.Executors
 import java.util.UUID
 
 /**
@@ -30,16 +32,15 @@ import java.util.UUID
 class MainActivity : Activity() {
     companion object {
         private const val CREATE_DOCUMENT_REQUEST = 42
+        // One queue for this process, including Activity recreation during a read.
+        private val io = Executors.newSingleThreadExecutor()
         private const val DAY_MS = 24L * 60 * 60 * 1000
     }
 
     private lateinit var status: TextView
     private lateinit var exportButton: Button
-    private var snapshot: List<Segment> = emptyList()
-
-    data class Segment(val appId: String, val start: Long, val end: Long) {
-        init { require(start < end) }
-    }
+    private lateinit var readButton: Button
+    private val snapshot by lazy { AtomicFile(File(filesDir, "segments.jsonl")) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -60,9 +61,14 @@ class MainActivity : Activity() {
         }
         layout.addView(notice)
         layout.addView(makeButton("1. 打开使用情况访问授权") {
-            startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+            try {
+                startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+            } catch (_: ActivityNotFoundException) {
+                status.text = "请在系统设置中手动找到使用情况访问权限。"
+            }
         })
-        layout.addView(makeButton("2. 读取最近 24 小时") { readUsage() })
+        readButton = makeButton("2. 读取最近 24 小时") { readUsage() }
+        layout.addView(readButton)
         exportButton = makeButton("3. 导出活动记录 JSONL") { exportSnapshot() }.apply {
             isEnabled = false
         }
@@ -76,6 +82,7 @@ class MainActivity : Activity() {
         val scroll = ScrollView(this)
         scroll.addView(layout)
         setContentView(scroll)
+        exportButton.isEnabled = snapshot.baseFile.length() > 0
     }
 
     private fun makeButton(label: String, action: () -> Unit): Button = Button(this).apply {
@@ -111,18 +118,27 @@ class MainActivity : Activity() {
             return
         }
         status.text = "正在读取应用事件……"
-        Thread {
+        readButton.isEnabled = false
+        exportButton.isEnabled = false
+        io.execute {
             try {
                 val end = System.currentTimeMillis()
                 val segments = queryCompletedSegments(end - DAY_MS, end)
                 val lines = toJsonl(segments)
-                File(filesDir, "segments.jsonl").writeText(lines, Charsets.UTF_8)
+                check(hasUsageAccess()) { "读取期间使用情况访问权限已关闭。" }
+                val output = snapshot.startWrite()
+                try {
+                    output.write(lines.toByteArray(Charsets.UTF_8))
+                    snapshot.finishWrite(output)
+                } catch (error: Exception) {
+                    snapshot.failWrite(output)
+                    throw error
+                }
                 val group = segments.groupBy { it.appId }.mapValues { entry ->
                     entry.value.sumOf { it.end - it.start }
                 }.toList().sortedByDescending { it.second }
                 runOnUiThread {
-                    snapshot = segments
-                    exportButton.isEnabled = segments.isNotEmpty()
+                    if (isDestroyed) return@runOnUiThread
                     status.text = buildString {
                         append("完成：")
                         append(segments.size)
@@ -138,73 +154,38 @@ class MainActivity : Activity() {
                     }
                 }
             } catch (ex: Exception) {
-                runOnUiThread { status.text = "读取失败：${ex.message}" }
+                runOnUiThread {
+                    if (!isDestroyed) status.text = "读取失败：${ex.message}。已保留上次快照。"
+                }
+            } finally {
+                runOnUiThread {
+                    if (!isDestroyed) {
+                        readButton.isEnabled = true
+                        exportButton.isEnabled = snapshot.baseFile.length() > 0
+                    }
+                }
             }
-        }.start()
+        }
     }
 
     private fun queryCompletedSegments(begin: Long, end: Long): List<Segment> {
         val manager = getSystemService(USAGE_STATS_SERVICE) as UsageStatsManager
-        val events = manager.queryEvents(begin, end) ?: return emptyList()
+        val events = manager.queryEvents(begin, end) ?: error("系统暂时无法提供使用记录，请解锁后重试")
         val item = UsageEvents.Event()
-        val intervals = mutableListOf<Segment>()
-        var app: String? = null
-        var start = 0L
-        fun close(at: Long) {
-            val previous = app
-            if (previous != null && start in 1 until at) {
-                intervals.add(Segment("android:$previous", start, at))
-            }
-            app = null
-            start = 0L
-        }
-        while (events.hasNextEvent()) {
-            events.getNextEvent(item)
-            val at = item.timeStamp
-            when (item.eventType) {
-                UsageEvents.Event.ACTIVITY_RESUMED -> {
-                    val name = item.packageName ?: continue
-                    if (app != name) {
-                        close(at)
-                        app = name
-                        start = at
-                    }
-                }
-                UsageEvents.Event.ACTIVITY_PAUSED,
-                UsageEvents.Event.ACTIVITY_STOPPED -> {
-                    if (item.packageName == app) close(at)
-                }
-                UsageEvents.Event.SCREEN_NON_INTERACTIVE,
-                UsageEvents.Event.KEYGUARD_SHOWN -> close(at)
+        val timeline = UsageTimeline()
+        while (events.getNextEvent(item)) {
+            if (item.timeStamp in begin until end) {
+                timeline.accept(item.eventType, item.timeStamp, item.packageName, item.className)
             }
         }
-        // Do not assume an ongoing activity ends at the query boundary.
-        // Merge short same-app gaps introduced by lifecycle event transitions.
-        val sorted = intervals.sortedWith(compareBy({ it.appId }, { it.start }))
-        val merged = mutableListOf<Segment>()
-        for (segment in sorted) {
-            val last = merged.lastOrNull()
-            if (last != null && last.appId == segment.appId && segment.start <= last.end + 1500L) {
-                merged[merged.lastIndex] = Segment(last.appId, last.start, maxOf(last.end, segment.end))
-            } else {
-                merged.add(segment)
-            }
-        }
-        return merged.sortedBy { it.start }
-    }
-
-    private fun stableId(device: String, segment: Segment): String {
-        val material = "$device|${segment.appId}|${segment.start}|${segment.end}"
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(material.toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(it.toInt() and 255) }
+        return timeline.completed
     }
 
     private fun toJsonl(segments: List<Segment>): String {
         val device = deviceId()
         return segments.joinToString(separator = "\n", postfix = if (segments.isEmpty()) "" else "\n") {
             JSONObject().apply {
-                put("segment_id", stableId(device, it))
+                put("segment_id", it.stableId(device))
                 put("device_id", device)
                 put("app_id", it.appId)
                 put("start_ms", it.start)
@@ -216,7 +197,7 @@ class MainActivity : Activity() {
     }
 
     private fun exportSnapshot() {
-        if (snapshot.isEmpty()) {
+        if (snapshot.baseFile.length() == 0L) {
             Toast.makeText(this, "请先读取活动记录", Toast.LENGTH_SHORT).show()
             return
         }
@@ -225,7 +206,11 @@ class MainActivity : Activity() {
             type = "application/x-ndjson"
             putExtra(Intent.EXTRA_TITLE, "timetrace-android.jsonl")
         }
-        startActivityForResult(intent, CREATE_DOCUMENT_REQUEST)
+        try {
+            startActivityForResult(intent, CREATE_DOCUMENT_REQUEST)
+        } catch (_: ActivityNotFoundException) {
+            status.text = "未找到可用的系统文件选择器。"
+        }
     }
 
     @Deprecated("Activity result API is sufficient for this proof-of-concept")
@@ -233,15 +218,18 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != CREATE_DOCUMENT_REQUEST || resultCode != RESULT_OK) return
         val uri = data?.data ?: return
-        try {
-            val lines = toJsonl(snapshot)
-            contentResolver.openOutputStream(uri, "w")?.use { stream ->
-                stream.write(lines.toByteArray(Charsets.UTF_8))
-                stream.flush()
-            } ?: throw IllegalStateException("无法打开导出位置")
-            Toast.makeText(this, "导出成功", Toast.LENGTH_LONG).show()
-        } catch (ex: Exception) {
-            Toast.makeText(this, "导出失败：${ex.message}", Toast.LENGTH_LONG).show()
+        io.execute {
+            val message = try {
+                snapshot.openRead().use { input ->
+                    check(input.channel.size() > 0) { "快照为空，请重新读取" }
+                    val output = contentResolver.openOutputStream(uri, "wt") ?: error("无法打开导出位置")
+                    output.use { input.copyTo(it) }
+                }
+                "导出成功"
+            } catch (ex: Exception) {
+                "导出失败：${ex.message}"
+            }
+            runOnUiThread { Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show() }
         }
     }
 }
