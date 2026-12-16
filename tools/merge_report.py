@@ -15,8 +15,6 @@ import sys
 from tempfile import NamedTemporaryFile
 
 REQUIRED = {"segment_id", "device_id", "app_id", "start_ms", "end_ms", "source", "confidence"}
-
-
 SOURCES = {"windows_foreground_poll", "android_usage_events"}
 CONFIDENCES = {"observed", "estimated"}
 
@@ -173,6 +171,7 @@ def main():
             write_report(args.json, report, args.files)
     except (OSError, ValueError) as ex:
         parser.error(str(ex))
+
     def minutes(ms):
         tenths = (ms + 3000) // 6000
         return f"{tenths // 10}.{tenths % 10} min"
