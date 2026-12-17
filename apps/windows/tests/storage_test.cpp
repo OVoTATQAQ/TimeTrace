@@ -147,6 +147,21 @@ void json_tests() {
     must_fail([]{ (void)calendar_day(2025, 2, 29, 0); }, "invalid leap day");
 }
 
+void manual_legacy_import() {
+    Scratch scratch;
+    Store store(scratch.path / "timetrace.sqlite3");
+    const auto old = scratch.path / "segments.jsonl";
+    const Record row{"first", "old-pc", "windows:Example.exe", 100, 200};
+    auto conflict = row;
+    conflict.end_ms = 900;
+    export_records(old, {row, conflict}, Format::jsonl);
+    const auto stats = store.import_jsonl(old);
+    check(stats.latest_end == 200 && stats.conflicts == 1, "Ignore conflicting timestamps when selecting import day");
+    check(store.erase_device("old-pc") == 1 && !store.migrate_legacy(old) && store.count() == 0,
+          "Never re-import deleted records after explicit legacy import");
+    check(store.import_jsonl(old).inserted == 1, "Manual re-import remains possible");
+}
+
 void recovery() {
     Scratch scratch;
     const auto db = scratch.path / "capture.db";
@@ -162,12 +177,14 @@ void recovery() {
         capture.sample(7000, "windows:Demo.exe");
         capture.sample(9000, "windows:Demo.exe");
         check(store.query().empty() && capture.active()->start_ms == 2000, "exclude before write");
+        check(store.has_checkpoint() && store.has_checkpoint(device) &&
+              store.devices() == std::vector<std::string>{device}, "checkpoint-only device remains manageable");
     }
     {
         Store store(db);
         Capture capture(store, scratch.path);
         check(capture.recovered() && capture.device() == device, "recover observed part on restart");
-        check(!store.recover(device), "second recovery no-op");
+        check(!store.has_checkpoint() && !store.recover(device), "second recovery no-op");
         const auto recovered = store.query();
         check(recovered.size() == 1 && recovered[0].start_ms == 2000 && recovered[0].end_ms == 7000,
               "restart must not extend the interval");
@@ -203,6 +220,7 @@ int main(int argc, char** argv) {
         }
         json_tests();
         storage();
+        manual_legacy_import();
         recovery();
         std::cout << "Storage, migration, exchange, analytics and recovery passed.\n";
         return 0;
