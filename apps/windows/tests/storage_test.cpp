@@ -147,6 +147,21 @@ void json_tests() {
     must_fail([]{ (void)calendar_day(2025, 2, 29, 0); }, "invalid leap day");
 }
 
+void manual_legacy_import() {
+    Scratch scratch;
+    Store store(scratch.path / "timetrace.sqlite3");
+    const auto old = scratch.path / "segments.jsonl";
+    const Record row{"first", "old-pc", "windows:Example.exe", 100, 200};
+    auto conflict = row;
+    conflict.end_ms = 900;
+    export_records(old, {row, conflict}, Format::jsonl);
+    const auto stats = store.import_jsonl(old);
+    check(stats.latest_end == 200 && stats.conflicts == 1, "Ignore conflicting timestamps when selecting import day");
+    check(store.erase_device("old-pc") == 1 && !store.migrate_legacy(old) && store.count() == 0,
+          "Never re-import deleted records after explicit legacy import");
+    check(store.import_jsonl(old).inserted == 1, "Manual re-import remains possible");
+}
+
 void recovery() {
     Scratch scratch;
     const auto db = scratch.path / "capture.db";
@@ -203,6 +218,7 @@ int main(int argc, char** argv) {
         }
         json_tests();
         storage();
+        manual_legacy_import();
         recovery();
         std::cout << "Storage, migration, exchange, analytics and recovery passed.\n";
         return 0;

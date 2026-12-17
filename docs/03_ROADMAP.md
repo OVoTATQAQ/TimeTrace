@@ -1,5 +1,7 @@
 # TimeTrace v0.1.0 开发计划与 GitHub Issues 清单
 
+> **开发预览进度**　当前源码含双端构建、Windows SQLite 存储、Android 最近 24 小时快照与 Windows Qt 界面。跨端时间轴使用手动 JSONL 导入。下表保留原始规划和发布门槛，尚未实现 Android 持久补采、自动配对同步或正式安装包。运行方式见 [桌面版指南](07_DESKTOP.md)，已测范围见 [验收清单](05_BUILD_AUDIT.md)。
+
 > 假设：单人开发，每周投入约 10–15 小时，有 C++ 基础但需要学习 Qt、Kotlin、Android 权限和同步开发。此排期为参考里程碑，可根据实际进度调整。
 
 ## 1. 里程碑与验收

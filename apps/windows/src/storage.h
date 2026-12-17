@@ -37,6 +37,7 @@ struct Summary {
 struct ImportResult {
     std::size_t inserted = 0, duplicate = 0, invalid = 0, conflicts = 0;
     std::vector<std::size_t> problem_lines;
+    Millis latest_end = 0; // From accepted rows in this file, including exact duplicates.
 };
 
 struct Preferences {
@@ -72,6 +73,8 @@ public:
     // Return original records intersecting the window. Only aggregation clips them.
     [[nodiscard]] std::vector<Record> query(const Query& query = {}) const;
     [[nodiscard]] std::vector<std::string> devices() const;
+    [[nodiscard]] bool is_android(const std::string& device) const;
+    [[nodiscard]] Millis count(const std::string& device = {}) const;
     [[nodiscard]] std::size_t erase_device(const std::string& device);
     [[nodiscard]] Preferences preferences() const;
     void set_preferences(const Preferences& preferences);
@@ -82,6 +85,7 @@ public:
 
 private:
     sqlite3* db_ = nullptr;
+    fs::path legacy_file_;
     void migrate();
     ImportResult import_locked(const fs::path& file);
 };

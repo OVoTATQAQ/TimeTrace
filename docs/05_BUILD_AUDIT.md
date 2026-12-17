@@ -14,6 +14,7 @@
 ## 自动检查
 
 - **Windows** 在 Windows Server 2022 上用 MSVC x64 Release 构建，执行 CTest 后上传控制台 EXE。构建与测试不需要桌面使用记录。
+- **桌面版** 使用 Qt 6.8.3 和 MinGW 13.1.0 运行 CTest。界面测试在隔离目录中用模拟采样、异步导入导出和窗口内渲染验证交互。打包后再仅用 Windows 系统路径启动真实平台插件，检查五个页面和临时数据库。测试不采集个人桌面活动。
 - **Android** 在 Ubuntu 上执行 [Android 构建步骤](../apps/android/README.md)。检查合并后的 APK 只声明使用情况访问权限。Lint 仅在 `PACKAGE_USAGE_STATS` 声明上标注 `ProtectedPermissions` 例外，依据是 [Android 的特殊访问授权说明](https://developer.android.com/reference/android/Manifest.permission#PACKAGE_USAGE_STATS)。旧目标 SDK 警告保留可见，升级需另测系统行为。
 - **Python** 用 3.10 和 3.13 检查聚合、日期、重复、冲突、异常编码、CLI 和输出保护。运行 `python -m unittest discover -s tests -v` 可以本地复验。
 - **产物** 仅包含构建结果或合成测试报告，没有采集日志、安装标识、签名私钥或本机配置文件。Actions 的 APK 仅供调试，证书可能每次变化。
@@ -33,4 +34,4 @@
 
 ## 仍需跟踪
 
-Windows 轮询可能漏掉很短的切换。Android 在读取窗口开始前已处于前台、没有结束事件、多窗口、系统事件缺失等场景会有偏差。程序未提供精确的视线、专注或学习评估。下一阶段先实现可迁移、可验证恢复的 Windows SQLite 存储，再将它接到桌面界面，继续保留 v1 导入导出能力。
+Windows 轮询可能漏掉很短的切换。Android 在读取窗口开始前已处于前台、没有结束事件、多窗口、系统事件缺失等场景会有偏差。程序未提供精确的视线、专注或学习评估。Windows 迁移与恢复见 [存储指南](06_STORAGE.md)，Qt 界面与数据管理见 [桌面版指南](07_DESKTOP.md)。真机长期测试与 Android 持久补采仍需跟进。
