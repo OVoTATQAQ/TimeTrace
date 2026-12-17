@@ -6,6 +6,8 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QListView>
+#include <QResizeEvent>
+#include <QScreen>
 #include <QScrollBar>
 #include <QUrl>
 
@@ -13,15 +15,17 @@ namespace timetrace::ui {
 
 void Dashboard::buildWindow() {
     setWindowTitle("TimeTrace");
-    resize(1240, 850);
-    setMinimumSize(970, 630);
+    setMinimumSize(920, 530);
+    const auto available = screen()->availableGeometry().size() - QSize(32, 56);
+    resize(QSize(1240, 850).boundedTo(available).expandedTo(minimumSize()));
     auto* root = new QWidget();
     root->setObjectName("body");
     setCentralWidget(root);
     auto* layout = row(0);
     root->setLayout(layout);
-    layout->addWidget(sidebar());
-    auto* body = column(nullptr, 18);
+    sidebar_ = sidebar();
+    layout->addWidget(sidebar_);
+    auto* body = bodyLayout_ = column(nullptr, 18);
     body->setContentsMargins(30, 24, 30, 22);
     layout->addLayout(body, 1);
     auto* header = row(12);
@@ -91,6 +95,21 @@ void Dashboard::buildWindow() {
         if (!updating_) guarded([this]{ refresh(); });
     });
     connect(navigation_, &QButtonGroup::idClicked, this, [this](int id) { navigate(id); });
+}
+
+void Dashboard::resizeEvent(QResizeEvent* event) {
+    QMainWindow::resizeEvent(event);
+    if (!sidebar_ || !bodyLayout_) return;
+    const bool small = event->size().width() < 1080;
+    const bool shortWindow = event->size().height() < 630;
+    sidebar_->setFixedWidth(small ? 182 : 208);
+    sidebar_->layout()->setContentsMargins(small ? 11 : 16, shortWindow ? 12 : 25,
+                                         small ? 11 : 16, shortWindow ? 10 : 20);
+    sidebar_->layout()->setSpacing(shortWindow ? 3 : 6);
+    for (auto* action : navigation_->buttons()) action->setFixedHeight(shortWindow ? 37 : 45);
+    bodyLayout_->setContentsMargins(small ? 18 : 30, shortWindow ? 14 : 24,
+                                    small ? 18 : 30, shortWindow ? 14 : 22);
+    bodyLayout_->setSpacing(shortWindow ? 12 : 18);
 }
 
 QWidget* Dashboard::sidebar() {
@@ -321,7 +340,7 @@ QWidget* Dashboard::timelinePage() {
     };
     detailsTimeline_->selected = [this](const auto& app, Millis at){ showApp(app, at); };
     contents(tracks)->addWidget(detailsTimeline_);
-    contents(tracks)->addWidget(label("悬停查看区间，点击筛选应用。相邻同应用区间在图中合并显示。", "caption"));
+    contents(tracks)->addWidget(label("悬停查看区间，点击筛选应用。同设备连续使用会合并，点状纹理表示估算。", "caption"));
     connect(zoom_, &QComboBox::currentIndexChanged, this, [this] { detailsTimeline_->setZoom(zoom_->currentData().toInt()); });
     connect(earlier_, &QPushButton::clicked, this, [this] { detailsTimeline_->pan(-1); });
     connect(later_, &QPushButton::clicked, this, [this] { detailsTimeline_->pan(1); });
@@ -484,6 +503,7 @@ QWidget* Dashboard::settingsPage() {
     auto* saveLine = row();
     hideOnClose_ = new QCheckBox("关闭窗口时留在系统托盘（仅本次运行）");
     hideOnClose_->setEnabled(tray_ != nullptr);
+    connect(hideOnClose_, &QCheckBox::toggled, this, [this]{ if (initialized_ && !updating_) updateStatus(); });
     saveLine->addWidget(hideOnClose_);
     saveLine->addStretch();
     saveSettings_ = button("保存设置", "primary");

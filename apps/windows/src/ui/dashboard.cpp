@@ -57,12 +57,16 @@ Dashboard::Dashboard(const fs::path& folder, bool demo, Poll poll) : folder_(fol
     });
     refreshTimer_.setInterval(5000);
     connect(&refreshTimer_, &QTimer::timeout, this, [this] {
-        if (!initialized_ || busy_) return;
+        if (!initialized_ || busy_ || QApplication::activePopupWidget()) return;
         guarded([this] {
             const auto current = today();
             const bool midnight = current != today_;
             const bool follow = date_->date() == today_;
             today_ = current;
+            if (midnight && demo_) {
+                demoAnchor_ = current;
+                demoRows_ = demoRecords(current, preferences_.offset_minutes);
+            }
             if (midnight && follow) setDay(current);
             else if (isVisible() && (capture_ || midnight) && stack_->currentIndex() < 4) refresh();
         });
@@ -100,7 +104,7 @@ void Dashboard::makeTray() {
 }
 
 void Dashboard::closeEvent(QCloseEvent* event) {
-    if (tray_ && hideOnClose_->isChecked() && !demo_) {
+    if (tray_ && QSystemTrayIcon::isSystemTrayAvailable() && hideOnClose_->isChecked() && !demo_) {
         tray_->show();
         hide();
         event->ignore();
@@ -151,6 +155,8 @@ void Dashboard::setDemo(bool enabled) {
     refreshSettings();
     updateStatus();
     navigate(0);
+    if (!demo_ && store_->has_checkpoint())
+        showNotice("本机有未结束的记录。如果上次记录意外中断，下次开始时会恢复至最后一次保存的时间。");
 }
 
 void Dashboard::setDay(QDate value) {
@@ -178,6 +184,7 @@ void Dashboard::navigate(int index) {
 
 void Dashboard::guarded(const std::function<void()>& operation) {
     try { operation(); }
+    catch (const CollectorBusy&) { showNotice("另一份 TimeTrace 正在记录。请先暂停它，再重试此操作。", true); }
     catch (const std::exception& error) { fail(error); }
 }
 
@@ -265,7 +272,11 @@ std::vector<Record> Dashboard::rows(const Query& q, bool includeLive) const {
         result = store_->query(q);
         if (includeLive && capture_) {
             const auto open = capture_->active();
-            if (open && inRange(*open, q)) result.push_back(*open);
+            if (open && inRange(*open, q)) {
+                const auto position = std::upper_bound(result.begin(), result.end(), open->start_ms,
+                    [](Millis at, const Record& row){ return at < row.start_ms; });
+                result.insert(position, *open);
+            }
         }
     }
     return result;
@@ -372,16 +383,24 @@ void Dashboard::refreshTimeline() {
     }
     const auto filter = utf8(timelineFilter_->currentData().toString());
     std::vector<Record> visible;
+    std::map<std::string, std::size_t> lastOnDevice;
     for (const auto& record : daily_) {
         if (!filter.empty() && record.app_id != filter) continue;
         auto part = record;
         part.start_ms = std::max(record.start_ms, day_.begin);
         part.end_ms = std::min(record.end_ms, day_.end);
-        if (!visible.empty() && visible.back().app_id == part.app_id &&
-            visible.back().device_id == part.device_id && visible.back().end_ms == part.start_ms &&
-            visible.back().confidence == part.confidence) {
-            visible.back().end_ms = part.end_ms;
-        } else visible.push_back(std::move(part));
+        // Android observations can sort between two periodic Windows commits.
+        // Merge adjacent intervals within a lane, never across a real gap.
+        if (const auto it = lastOnDevice.find(part.device_id); it != lastOnDevice.end()) {
+            auto& previous = visible[it->second];
+            if (previous.app_id == part.app_id && previous.end_ms >= part.start_ms &&
+                previous.source == part.source && previous.confidence == part.confidence) {
+                previous.end_ms = std::max(previous.end_ms, part.end_ms);
+                continue;
+            }
+        }
+        lastOnDevice[part.device_id] = visible.size();
+        visible.push_back(std::move(part));
     }
     detailsTimeline_->setData(visible, day_);
     setRecords(visible);
@@ -397,7 +416,9 @@ void Dashboard::setRecords(const std::vector<Record>& rows) {
         records_->item(i, 0)->setData(Qt::UserRole, static_cast<qlonglong>(record.start_ms));
         records_->item(i, 0)->setData(Qt::UserRole + 1, static_cast<qlonglong>(record.end_ms));
         item(records_, i, 1, clockLabel(record.end_ms, day_.begin));
-        item(records_, i, 2, appName(record.app_id), text(record.app_id), appColor(record.app_id).darker(113));
+        auto displayName = appName(record.app_id);
+        if (record.confidence == "estimated") displayName += "  ·  估算";
+        item(records_, i, 2, displayName, text(record.app_id), appColor(record.app_id).darker(113));
         item(records_, i, 3, deviceName(record.device_id, record.source == "android_usage_events"), text(record.device_id));
         item(records_, i, 4, duration(record.end_ms - record.start_ms, true));
     }
@@ -417,6 +438,7 @@ void Dashboard::showApp(const std::string& app, Millis at) {
         if (at < 0 || (start <= std::max(at, day_.begin) && at < end)) {
             records_->selectRow(r);
             records_->scrollToItem(cell);
+            detailsTimeline_->reveal(at < 0 ? start : at);
             break;
         }
     }

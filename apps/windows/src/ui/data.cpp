@@ -63,7 +63,8 @@ void Dashboard::refreshData() {
         dbPath_->setText(db);
         for (const auto& id : ids) {
             const auto name = deviceName(id, store_->is_android(id));
-            comboItem(deleteTarget_, name + QString("   ·   %1 条").arg(store_->count(id)), text(id));
+            const auto summary = QString("   ·   %1 条").arg(store_->count(id));
+            comboItem(deleteTarget_, name + summary + (store_->has_checkpoint(id) ? " + 未结束记录" : ""), text(id));
         }
         deleteTarget_->setCurrentIndex(std::max(0, deleteTarget_->findData(previous)));
     }
@@ -107,9 +108,21 @@ void Dashboard::saveSettings() {
             if (!excluded(name, next)) next.exclusions.insert(name);
         }
         const bool follow = date_->date() == today_;
+        // An independent collector cannot apply these changes to its running
+        // session. Do not claim an exclusion is active while it is still polling.
+        std::optional<CollectorLock> onlyWriter;
+        if (!capture_) onlyWriter.emplace();
         store_->set_preferences(next);
-        if (capture_) capture_->apply(next);
         preferences_ = next;
+        if (capture_) {
+            try { capture_->apply(next); }
+            catch (...) {
+                sampleTimer_.stop();
+                capture_.reset();
+                updateStatus();
+                throw;
+            }
+        }
         today_ = today();
         refreshSettings();
         if (follow) setDay(today_);
@@ -214,7 +227,7 @@ void Dashboard::eraseDevice(const std::string& id) {
     CollectorLock lock; // Also refuse deletion while the standalone collector is running.
     const auto deleted = store_->erase_device(id);
     refresh();
-    showNotice(QString("已从本机数据库删除 %1 条记录。").arg(deleted));
+    showNotice(QString("已删除该设备的 %1 条历史记录并清除检查点。").arg(deleted));
 }
 
 void Dashboard::confirmErase() {
@@ -223,7 +236,7 @@ void Dashboard::confirmErase() {
     guarded([&] {
         QMessageBox dialog(QMessageBox::Warning, "确认删除设备记录", "", QMessageBox::NoButton, this);
         dialog.setTextFormat(Qt::PlainText);
-        dialog.setText(QString("从本机删除此设备的全部 %1 条历史记录？").arg(store_->count(id)));
+        dialog.setText(QString("从本机删除此设备的全部 %1 条历史记录和未完成的检查点？").arg(store_->count(id)));
         dialog.setInformativeText("设备标识\n" + text(id) + "\n\n此操作无法撤销。需要保留记录时请先导出。");
         auto* cancel = dialog.addButton("取消", QMessageBox::RejectRole);
         auto* confirm = dialog.addButton("删除该设备的记录", QMessageBox::DestructiveRole);

@@ -48,6 +48,7 @@ public:
 
 protected:
     void closeEvent(QCloseEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
 
 private:
     fs::path folder_;
@@ -69,6 +70,8 @@ private:
     QAction* trayRecord_ = nullptr;
 
     QButtonGroup* navigation_{};
+    QWidget* sidebar_{};
+    QVBoxLayout* bodyLayout_{};
     QStackedWidget* stack_{};
     QScrollArea* scroll_{};
     QLabel *heading_{}, *subtitle_{}, *status_{}, *statusDot_{}, *notice_{}, *zoneLabel_{};

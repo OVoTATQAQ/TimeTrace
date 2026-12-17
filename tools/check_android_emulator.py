@@ -17,7 +17,9 @@ from merge_report import get_report, load_segments, validate_segment
 PACKAGE = "org.timetrace.app"
 SERIAL = "emulator-5554"
 APK = Path("apps/android/app/build/outputs/apk/debug/app-debug.apk")
-DUMP = "/data/local/tmp/timetrace-ci.xml"
+DUMP = "/sdcard/timetrace-ci.xml"
+last_window = []
+dump_status = ""
 
 
 def adb(*args, check=True, timeout=35):
@@ -37,11 +39,13 @@ def require(condition, message):
 
 
 def window():
-    # Never print view contents, file paths, app lists, or the generated device ID.
-    shell("uiautomator", "dump", DUMP, check=False)
+    global last_window, dump_status
+    # Retain only the current UI hierarchy in memory. Never upload UI dumps.
+    dump_status = shell("uiautomator", "dump", DUMP, check=False)
     try:
         tree = ET.fromstring(adb("exec-out", "cat", DUMP))
-        return [node.attrib for node in tree.iter("node")]
+        last_window = [node.attrib for node in tree.iter("node")]
+        return last_window
     except ET.ParseError:
         return []
     finally:
@@ -55,6 +59,21 @@ def wait_for(predicate, description, seconds=40):
         if value:
             return value
         time.sleep(0.4)
+    # Only emit UI metadata and known labels from the disposable test device.
+    print("Hierarchy status:", dump_status[:130], flush=True)
+    known = ("请先", "已获得", "读取", "导出", "打开使用", "未发现", "共 ", "TimeTrace",
+             "Save", "SAVE", "Allow", "OK", "Close app", "Cancel", "Continue", "Got it")
+    for node in last_window[:35]:
+        value = node.get("text", "")
+        label = next((key for key in known if value.startswith(key)), "-")
+        print(node.get("package"), node.get("class"), node.get("resource-id"),
+              label, len(value), node.get("enabled"), flush=True)
+    for line in shell("dumpsys", "window", "windows", check=False).splitlines():
+        if "mCurrentFocus" in line or "mFocusedApp" in line:
+            print(line[:180], flush=True)
+    for line in shell("logcat", "-d", "-b", "crash", "-t", "40", check=False).splitlines():
+        if PACKAGE in line or "Exception" in line or "Error:" in line:
+            print(line[:220], flush=True)
     raise RuntimeError(f"Timed out waiting for {description}")
 
 
@@ -74,7 +93,8 @@ def tap(node):
 
 
 def launch():
-    shell("am", "start", "-W", "-n", PACKAGE + "/.MainActivity")
+    result = shell("am", "start", "-W", "-n", PACKAGE + "/.MainActivity")
+    require("Status: ok" in result, "Activity start failed")
 
 
 def snapshot():
@@ -90,9 +110,10 @@ def main():
     require(not shell("pm", "path", PACKAGE, check=False).startswith("package:"),
             "Requires a fresh virtual device")
     require(APK.is_file(), "Debug APK missing")
-    adb("install", "-t", str(APK), timeout=90)
+    require(b"Success" in adb("install", "-t", str(APK), timeout=90), "Installation failed")
     shell("input", "keyevent", "KEYCODE_WAKEUP")
     shell("wm", "dismiss-keyguard")
+    shell("input", "keyevent", "KEYCODE_HOME")
     launch()
     control("请先在系统设置")
     tap(control("读取最近 24 小时"))
@@ -108,7 +129,7 @@ def main():
     launch()
     control("已获得使用情况访问权限")
     tap(control("读取最近 24 小时"))
-    control("共 ")
+    control("共")
     raw = snapshot()
     rows = [validate_segment(json.loads(line)) for line in raw.splitlines() if line.strip()]
     require(rows and all(r["source"] == "android_usage_events" for r in rows),

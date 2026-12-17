@@ -320,10 +320,20 @@ std::vector<Record> Store::query(const Query& q) const {
 }
 
 std::vector<std::string> Store::devices() const {
-    Statement statement(db_, "SELECT DISTINCT device_id FROM activity_segments ORDER BY device_id");
+    // A crash in the first interval can leave only a checkpoint. It must still
+    // be possible to delete that device without starting another recording.
+    Statement statement(db_, "SELECT device_id FROM activity_segments "
+                             "UNION SELECT device_id FROM checkpoints ORDER BY device_id");
     std::vector<std::string> result;
     while (statement.step()) result.push_back(statement.text(0));
     return result;
+}
+
+bool Store::has_checkpoint(const std::string& device) const {
+    if (device.empty()) return scalar(db_, "SELECT EXISTS(SELECT 1 FROM checkpoints)") != 0;
+    Statement pending(db_, "SELECT 1 FROM checkpoints WHERE device_id=?");
+    pending.bind(1, device);
+    return pending.step();
 }
 
 bool Store::is_android(const std::string& device) const {

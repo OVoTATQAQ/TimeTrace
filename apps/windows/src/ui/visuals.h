@@ -33,6 +33,7 @@ public:
     void setData(const std::vector<Record>& rows, const Query& query);
     void setZoom(int hours);
     void pan(int step);
+    void reveal(Millis at);
     std::function<void(const std::string&, Millis)> selected;
     std::function<void()> rangeChanged;
     [[nodiscard]] QString rangeText() const;
