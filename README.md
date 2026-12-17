@@ -1,8 +1,12 @@
 # TimeTrace
 
-Windows 和 Android 的本地应用使用记录器。Windows 用 SQLite 持久化活动区间，Android 可手动导出 JSONL。电脑端支持导入、查询、导出和跨设备去重。
+把 Windows 与 Android 的应用使用记录放在同一条时间轴上。Windows 桌面版用 SQLite 本地保存，Android 手动导出 JSONL。两台设备同时使用时，可以分别看设备累计和去重后的用时。
 
-**v0.1.0-dev · 开发预览**　[构建记录](https://github.com/OVoTATQAQ/TimeTrace/actions/workflows/test.yml) · [隐私说明](PRIVACY.md) · [验证清单](docs/05_BUILD_AUDIT.md) · [Windows 数据库与查询](docs/06_STORAGE.md) · [开发路线图](docs/03_ROADMAP.md)
+**v0.1.0-dev · 开发预览**　[桌面版指南](docs/07_DESKTOP.md) · [构建记录](https://github.com/OVoTATQAQ/TimeTrace/actions/workflows/test.yml) · [隐私说明](PRIVACY.md) · [验证清单](docs/05_BUILD_AUDIT.md) · [Windows 数据库与查询](docs/06_STORAGE.md) · [开发路线图](docs/03_ROADMAP.md)
+
+解压 **TimeTrace-Desktop-Windows-x64**，双击 **TimeTrace.exe**，点 **先看示例**。也可以直接双击 **Start-Demo.cmd** 预览虚构的一周。桌面版每次启动默认暂停，点击 **开始记录** 才会采集。
+
+![桌面版每日概览，展示虚构的 Windows、Android 时间轴和七天趋势](docs/images/desktop-demo.png)
 
 ## 先用示例看看统计结果
 
@@ -30,13 +34,21 @@ python tools/merge_report.py protocol/examples/demo.jsonl --date 2026-10-26 --tz
 
 | 下载项 | 用途 |
 | --- | --- |
+| `TimeTrace-Desktop-Windows-x64` | Windows 10/11 x64 中文桌面版，含运行库、示例、校验值和使用指南 |
 | `TimeTrace-Windows-x64` | Windows 10/11 x64 控制台程序 `timetrace-collector.exe`，没有安装或自启动步骤 |
 | `TimeTrace-Android-debug` | Android 10+ 调试包 `app-debug.apk`，仅供测试 |
 | `Android-reports` | JVM 单元测试和 Android Lint 报告 |
+| `TimeTrace-QtBase-source-6.8.3` | 与桌面版动态库对应的 Qt Base 源码，运行时无需下载 |
 
 Windows 程序未做代码签名。APK 使用临时调试证书签名，不同构建可能无法直接覆盖安装。**卸载应用前先导出需要保留的快照。** 没有正式安装包、云账号或自动跨设备同步。
 
-### Windows
+### Windows 桌面版
+
+点 **每日概览** 可切换日期、设备或点击周趋势。点时间段可筛选应用，**时间轴** 支持缩放和平移，**应用统计** 支持搜索文件名和包名。在 **记录设置** 中设置空闲阈值、排除应用和显示时区。默认关闭窗口就停止，只有手动勾选才会在本次运行中保留到托盘。
+
+退出示例并暂停记录后，进入 **数据管理 → 选择 JSONL 文件** 导入手机快照。可导出当前日期和设备或全部历史，按设备删除须确认。详见 [桌面版使用指南](docs/07_DESKTOP.md)。
+
+### Windows 控制台版
 
 在解压目录打开 PowerShell，运行 `.\timetrace-collector.exe` 即开始采集。切换几次应用后按 **Ctrl+C** 停止。数据写入 `%LOCALAPPDATA%\TimeTrace\timetrace.sqlite3`，随机安装标识保存在同目录的 `device_id.txt`。首次开始记录时尝试迁移原有 `segments.jsonl`，保留原文件。
 
@@ -64,6 +76,8 @@ python tools/merge_report.py ".\merged.jsonl" --tz-offset +08:00 --json report.j
 ## 从源码构建
 
 ### Windows · C++20
+
+以下是独立控制台版的构建步骤。构建图形界面请启用 `-DTIMETRACE_DESKTOP=ON`，参考 [Qt 依赖、构建与便携打包](docs/07_DESKTOP.md#从源码构建)。
 
 首次 CMake 配置需联网下载并校验 SQLite 与 nlohmann/json，离线源码路径和完整命令见 [存储指南](docs/06_STORAGE.md)。安装 Visual Studio 2022 的「使用 C++ 的桌面开发」工作负载、Windows SDK 和 CMake 3.20+。在仓库根目录执行以下命令。
 
@@ -93,6 +107,6 @@ python -m unittest discover -s tests -v
 
 ## 开发边界
 
-当前版本使用 SQLite 做 Windows 本地存储、JSONL 做离线交换。Android 持久补采、Qt 界面和安全的局域网配对同步仍在 [产品需求](docs/01_PRD.md) 和 [架构草案](docs/02_ARCHITECTURE.md) 中规划。查看 [构建审查和真机测试清单](docs/05_BUILD_AUDIT.md) 了解自动检查的覆盖范围。
+当前桌面版通过 JSONL 做离线交换。Android 持久补采和局域网配对同步仍在 [产品需求](docs/01_PRD.md) 和 [架构草案](docs/02_ARCHITECTURE.md) 中规划。查看 [构建审查和真机测试清单](docs/05_BUILD_AUDIT.md) 了解自动检查的覆盖范围。Qt 和其他组件保留各自的许可，见 [第三方声明](apps/windows/THIRD_PARTY.md)。
 
 项目代码采用 [MIT](LICENSE) 许可。Gradle Wrapper 和脚本按 [Apache 2.0](apps/android/gradle/wrapper/LICENSE) 分发。欢迎按 [贡献指南](CONTRIBUTING.md) 提交合成测试用例，涉及隐私问题请参阅 [安全说明](SECURITY.md)。
