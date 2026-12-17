@@ -16,6 +16,7 @@
 - **Windows** 在 Windows Server 2022 上用 MSVC x64 Release 构建，执行 CTest 后上传控制台 EXE。构建与测试不需要桌面使用记录。
 - **桌面版** 使用 Qt 6.8.3 和 MinGW 13.1.0 运行 CTest。界面测试在隔离目录中用模拟采样、异步导入导出和窗口内渲染验证交互。打包后再仅用 Windows 系统路径启动真实平台插件，检查五个页面和临时数据库。测试不采集个人桌面活动。
 - **Android** 在 Ubuntu 上执行 [Android 构建步骤](../apps/android/README.md)。检查合并后的 APK 只声明使用情况访问权限。Lint 仅在 `PACKAGE_USAGE_STATS` 声明上标注 `ProtectedPermissions` 例外，依据是 [Android 的特殊访问授权说明](https://developer.android.com/reference/android/Manifest.permission#PACKAGE_USAGE_STATS)。旧目标 SDK 警告保留可见，升级需另测系统行为。
+- **模拟器** 独立任务下载本次构建的调试 APK，在全新的 Android 15 虚拟设备上验证首次拒绝、跳转设置、授权返回、读取已结束区间、文件选择器导出、重复导入和重启撤权。授权和撤权由 CI 在专用虚拟设备上模拟。测试不上传界面层级、设备 ID 或活动快照。实体手机的系统设置和厂商行为仍需另测。
 - **Python** 用 3.10 和 3.13 检查聚合、日期、重复、冲突、异常编码、CLI 和输出保护。运行 `python -m unittest discover -s tests -v` 可以本地复验。
 - **产物** 仅包含构建结果或合成测试报告，没有采集日志、安装标识、签名私钥或本机配置文件。Actions 的 APK 仅供调试，证书可能每次变化。
 
