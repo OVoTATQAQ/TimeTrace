@@ -93,7 +93,8 @@ def tap(node):
 
 
 def launch():
-    result = shell("am", "start", "-W", "-n", PACKAGE + "/.MainActivity")
+    # Starting an existing task can otherwise leave its child Settings screen on top.
+    result = shell("am", "start", "-W", "--activity-clear-top", "-n", PACKAGE + "/.MainActivity")
     require("Status: ok" in result, "Activity start failed")
 
 
@@ -122,12 +123,14 @@ def main():
     print("Fresh install and refused access passed.", flush=True)
 
     tap(control("打开使用情况访问设置"))
-    find(lambda n: n.get("package") == "com.android.settings", "Usage Access settings")
+    find(lambda n: n.get("package") == "com.android.settings" and n.get("text") == "TimeTrace",
+         "TimeTrace in Usage Access settings")
     shell("appops", "set", PACKAGE, "GET_USAGE_STATS", "allow")
-    shell("input", "keyevent", "KEYCODE_HOME")
-    shell("am", "start", "-W", "-a", "android.settings.SETTINGS")
-    launch()
+    # The grant was simulated inside the AVD. Follow the normal Back path to
+    # MainActivity so that onResume re-checks access in the original activity.
+    shell("input", "keyevent", "KEYCODE_BACK")
     control("已获得使用情况访问权限")
+    print("Settings navigation and access change on resume passed.", flush=True)
     tap(control("读取最近 24 小时"))
     control("共")
     raw = snapshot()
@@ -140,7 +143,8 @@ def main():
 
     tap(control("导出上次快照"))
     save = find(lambda n: n.get("package", "").endswith(".documentsui") and
-                n.get("enabled") == "true" and n.get("text", "").casefold() in {"save", "保存"},
+                n.get("enabled") == "true" and (n.get("text", "").casefold() in {"save", "保存"}
+                or n.get("resource-id", "").endswith(":id/button1")),
                 "Android document picker Save button")
     tap(save)
     control("导出上次快照")
