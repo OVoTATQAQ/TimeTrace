@@ -29,6 +29,8 @@ int main(int argc, char** argv) {
     try {
         std::unique_ptr<QTemporaryDir> temp;
         fs::path folder;
+        if (cli.isSet("data-dir") && cli.value("data-dir").trimmed().isEmpty())
+            throw std::invalid_argument("--data-dir cannot be empty");
         if (smoke) {
             temp = std::make_unique<QTemporaryDir>();
             if (!temp->isValid()) return 2;
@@ -39,14 +41,18 @@ int main(int argc, char** argv) {
         window.show();
         if (smoke) {
             QTimer::singleShot(175, &window, [&] {
-                bool ok = !window.grab().isNull() && !window.isRecording() && window.isDemo();
-                for (int page = 1; page < 5; ++page) {
-                    window.navigate(page);
-                    ok = ok && !window.grab().isNull();
+                try {
+                    bool ok = !window.grab().isNull() && !window.isRecording() && window.isDemo();
+                    for (int page = 1; page < 5; ++page) {
+                        window.navigate(page);
+                        ok = ok && !window.grab().isNull();
+                    }
+                    window.setDemo(false);
+                    ok = ok && !window.isRecording() && fs::exists(folder / L"timetrace.sqlite3");
+                    app.exit(ok ? 0 : 1);
+                } catch (const std::exception&) {
+                    app.exit(1);
                 }
-                window.setDemo(false);
-                ok = ok && !window.isRecording() && fs::exists(folder / L"timetrace.sqlite3");
-                app.exit(ok ? 0 : 1);
             });
         }
         return app.exec();

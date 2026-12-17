@@ -177,12 +177,14 @@ void recovery() {
         capture.sample(7000, "windows:Demo.exe");
         capture.sample(9000, "windows:Demo.exe");
         check(store.query().empty() && capture.active()->start_ms == 2000, "exclude before write");
+        check(store.has_checkpoint() && store.has_checkpoint(device) &&
+              store.devices() == std::vector<std::string>{device}, "checkpoint-only device remains manageable");
     }
     {
         Store store(db);
         Capture capture(store, scratch.path);
         check(capture.recovered() && capture.device() == device, "recover observed part on restart");
-        check(!store.recover(device), "second recovery no-op");
+        check(!store.has_checkpoint() && !store.recover(device), "second recovery no-op");
         const auto recovered = store.query();
         check(recovered.size() == 1 && recovered[0].start_ms == 2000 && recovered[0].end_ms == 7000,
               "restart must not extend the interval");

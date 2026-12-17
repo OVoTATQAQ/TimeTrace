@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSpinBox>
@@ -51,11 +52,30 @@ void finishFile(Dashboard& window) {
     check(QTest::qWaitFor([&]{ return !window.isBusy(); }, 12000), "File worker timeout");
 }
 
+void respondToDelete(Dashboard& window, bool approve) {
+    bool sawQuestion = false;
+    QTimer::singleShot(0, &window, [&] {
+        auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        if (!dialog) return;
+        const auto wanted = approve ? QMessageBox::DestructiveRole : QMessageBox::RejectRole;
+        for (auto* button : dialog->buttons()) {
+            if (dialog->buttonRole(button) != wanted) continue;
+            sawQuestion = dialog->defaultButton() && dialog->defaultButton()->text() == "取消" &&
+                          dialog->informativeText().contains("demo-phone");
+            button->click();
+            return;
+        }
+        dialog->reject();
+    });
+    click(window, "删除记录");
+    check(sawQuestion, "Deletion requires a confirmation naming the device, defaulting to cancel");
+}
+
 void snapshot(Dashboard& window, const QString& name) {
     QApplication::processEvents();
     QTest::qWait(30);
     const auto pixmap = window.grab();
-    check(!pixmap.isNull() && pixmap.width() >= 970, "Window rendered");
+    check(!pixmap.isNull() && pixmap.width() >= 920, "Window rendered");
     if (const auto folder = qEnvironmentVariable("TIMETRACE_TEST_IMAGES"); !folder.isEmpty()) {
         check(QDir().mkpath(folder), "Create temporary preview directory");
         check(pixmap.save(folder + "/" + name + ".png"), "Write UI preview");
@@ -71,6 +91,7 @@ void run() {
     {
         Dashboard window(folder, true);
         window.setAttribute(Qt::WA_DontShowOnScreen);
+        window.resize(1240, 850);
         window.show();
         snapshot(window, "overview");
         check(window.isDemo() && !window.isRecording() && !fs::exists(db), "Demo does not touch real storage");
@@ -124,6 +145,11 @@ void run() {
         click(window, "每日概览");
         window.resize(980, 650);
         snapshot(window, "compact");
+        window.resize(920, 530);
+        snapshot(window, "small");
+        const auto* exitDemo = visibleButton(window, "退出示例");
+        check(window.rect().contains(exitDemo->mapTo(&window, exitDemo->rect().bottomRight())),
+              "Recording control fits a short screen");
         window.resize(1240, 850);
         click(window, "退出示例");
         check(!window.isRecording() && fs::exists(db), "Real window starts paused");
@@ -145,6 +171,7 @@ void run() {
     {
         Dashboard window(folder);
         window.setAttribute(Qt::WA_DontShowOnScreen);
+        window.resize(1240, 850);
         window.show();
         click(window, "记录设置");
         check(named<QSpinBox>(window, "idleSeconds")->value() == 30, "Preferences after restart");
@@ -175,7 +202,19 @@ void run() {
         check(fs::file_size(folder / "all.csv") > 100, "UI CSV export");
         Store another(folder / "backup.sqlite3");
         check(another.import_jsonl(target).inserted == 18, "Selected day export");
-        window.eraseDevice("demo-phone");
+        window.exportPath(target, Format::jsonl, true);
+        finishFile(window);
+        check(named<QLabel>(window, "warning")->isVisible() && another.import_jsonl(target).duplicate == 18 &&
+              another.count() == 18, "Export refuses to overwrite an existing backup");
+        if (QApplication::platformName() == "offscreen") {
+            auto* device = named<QComboBox>(window, "deleteTarget");
+            device->setCurrentIndex(device->findData("demo-phone"));
+            respondToDelete(window, false);
+            check(Store(db).count("demo-phone") > 0, "Cancelling deletion leaves rows untouched");
+            respondToDelete(window, true);
+        } else {
+            window.eraseDevice("demo-phone");
+        }
         check(Store(db).devices() == std::vector<std::string>{"demo-pc"}, "Delete just the selected device");
         check(fs::exists(file) && fs::exists(target), "Exports retained");
         check(!window.isRecording(), "No implicit collection");
@@ -197,6 +236,12 @@ void run() {
         window.show();
         click(window, "记录设置");
         named<QPlainTextEdit>(window, "exclusions")->setPlainText("private.exe");
+        {
+            CollectorLock independent;
+            click(window, "保存设置");
+            check(Store(trial / "timetrace.sqlite3").preferences().exclusions.empty(),
+                  "Cannot silently change exclusions under an independent collector");
+        }
         click(window, "保存设置");
         check(!window.isRecording() && !polls, "Opening and saving preferences does not observe foreground apps");
         click(window, "开始记录");
@@ -219,6 +264,43 @@ void run() {
         click(window, "继续记录");
         window.close();
         check(!window.isRecording() && polls == 3, "Closing stops capture by default");
+    }
+    {
+        const auto lanes = folder / "lanes";
+        Store dbWithLanes(lanes / "timetrace.sqlite3");
+        const auto date = QDate(2026, 11, 3);
+        const auto t = forDay(date, 480).begin;
+        const std::vector<Record> mixed = {
+            {"a", "pc", "windows:A.exe", t, t + 30000},
+            {"b", "phone", "android:b", t + 5000, t + 15000, "android_usage_events", "estimated"},
+            {"c", "pc", "windows:A.exe", t + 30000, t + 60000},
+            {"d", "pc", "windows:A.exe", t + 61000, t + 70000},
+        };
+        for (const auto& row : mixed) check(dbWithLanes.insert(row) == InsertResult::inserted, "Seed lanes");
+        Dashboard window(lanes);
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        window.show();
+        window.setDay(date);
+        click(window, "时间轴");
+        auto* table = named<QTableWidget>(window, "records");
+        check(table->rowCount() == 3 && table->item(0, 1)->text() == "00:01:00" &&
+              table->item(1, 2)->text().contains("估算"), "Merge per device, keep gaps and mark estimates");
+        window.close();
+    }
+    {
+        const auto pending = folder / "pending-only";
+        Store dbWithCheckpoint(pending / "timetrace.sqlite3");
+        dbWithCheckpoint.checkpoint({"incomplete", "test-device", "windows:Test.exe", 100, 5100});
+        Dashboard window(pending);
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        window.show();
+        click(window, "数据管理");
+        auto* device = named<QComboBox>(window, "deleteTarget");
+        check(device->findData("test-device") > 0 && device->itemText(1).contains("未结束"),
+              "Pending device can be found before a new session");
+        window.eraseDevice("test-device");
+        check(!dbWithCheckpoint.has_checkpoint() && !window.isRecording() && !fs::exists(pending / "device_id.txt"),
+              "Deleting a checkpoint does not record new activity");
     }
 }
 } // namespace

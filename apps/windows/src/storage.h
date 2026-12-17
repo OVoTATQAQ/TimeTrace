@@ -73,6 +73,7 @@ public:
     // Return original records intersecting the window. Only aggregation clips them.
     [[nodiscard]] std::vector<Record> query(const Query& query = {}) const;
     [[nodiscard]] std::vector<std::string> devices() const;
+    [[nodiscard]] bool has_checkpoint(const std::string& device = {}) const;
     [[nodiscard]] bool is_android(const std::string& device) const;
     [[nodiscard]] Millis count(const std::string& device = {}) const;
     [[nodiscard]] std::size_t erase_device(const std::string& device);

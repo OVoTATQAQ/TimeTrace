@@ -54,7 +54,8 @@ void Timeline::setData(const std::vector<Record>& rows, const Query& query) {
             bands_.push_back({row.device_id, row.source == "android_usage_events", {}});
         }
         auto& list = bands_[lookup.at(row.device_id)].rows;
-        if (!list.empty() && list.back().app_id == row.app_id &&
+        if (!list.empty() && list.back().app_id == row.app_id && list.back().confidence == row.confidence &&
+            list.back().source == row.source &&
             list.back().end_ms >= row.start_ms) {
             list.back().end_ms = std::max(list.back().end_ms, row.end_ms);
         } else {
@@ -73,7 +74,8 @@ void Timeline::setZoom(int hours) {
     hours_ = hours;
     firstHour_ = 0;
     if (hours < 24 && !bands_.empty()) {
-        const auto start = bands_.front().rows.front().start_ms;
+        auto start = bands_.front().rows.front().start_ms;
+        for (const auto& band : bands_) start = std::min(start, band.rows.front().start_ms);
         firstHour_ = std::clamp(static_cast<int>((start - midnight_) / 3600000) - 1, 0, 24 - hours_);
     }
     hover_ = -1;
@@ -82,6 +84,16 @@ void Timeline::setZoom(int hours) {
 }
 
 bool Timeline::canPan(int step) const { return step < 0 ? firstHour_ > 0 : firstHour_ + hours_ < 24; }
+
+void Timeline::reveal(Millis at) {
+    if (hours_ == 24) return;
+    const auto hour = static_cast<int>((std::max(at, midnight_) - midnight_) / 3600000);
+    if (hour >= firstHour_ && hour < firstHour_ + hours_) return;
+    firstHour_ = std::clamp(hour - hours_ / 2, 0, 24 - hours_);
+    hover_ = -1;
+    if (rangeChanged) rangeChanged();
+    update();
+}
 
 void Timeline::pan(int step) {
     firstHour_ = std::clamp(firstHour_ + step * std::max(1, hours_ / 2), 0, 24 - hours_);
@@ -137,11 +149,12 @@ void Timeline::paintEvent(QPaintEvent*) {
             QRectF block(x, y, std::max(1.5, end - x - 0.6), 22);
             const auto color = appColor(row.app_id);
             const bool hot = hover_ == static_cast<int>(hits_.size());
-            p.setBrush(hot ? color.darker(112) : color);
+            p.setBrush(QBrush(hot ? color.darker(112) : color,
+                              row.confidence == "estimated" ? Qt::Dense4Pattern : Qt::SolidPattern));
             p.setPen(Qt::NoPen);
             p.drawRoundedRect(block, std::min(3., block.width() / 3.), 3);
             if (block.width() > 82) {
-                p.setPen(Qt::white);
+                p.setPen(row.confidence == "estimated" ? ink : Qt::white);
                 p.setFont(chartFont(11, QFont::DemiBold));
                 p.drawText(block.adjusted(5, 0, -5, 0), Qt::AlignCenter,
                            p.fontMetrics().elidedText(appName(row.app_id), Qt::ElideRight,
@@ -235,6 +248,7 @@ void WeekChart::paintEvent(QPaintEvent*) {
 }
 
 int WeekChart::indexAt(QPointF pos) const {
+    if (std::none_of(days_.begin(), days_.end(), [](Millis value){ return value > 0; })) return -1;
     if (pos.x() < 32 || pos.x() >= width() - 4 || width() <= 36) return -1;
     return std::clamp(static_cast<int>((pos.x() - 32) * 7 / (width() - 36)), 0, 6);
 }

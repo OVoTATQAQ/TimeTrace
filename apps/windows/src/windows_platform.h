@@ -2,6 +2,7 @@
 
 #include "storage.h"
 
+#include <stdexcept>
 #include <string_view>
 
 namespace timetrace {
@@ -16,6 +17,11 @@ namespace timetrace {
 [[nodiscard]] std::string foreground_app(const Preferences& preferences);
 
 // Shared by the console and GUI so only one can record in this session.
+class CollectorBusy final : public std::runtime_error {
+public:
+    CollectorBusy() : std::runtime_error("Another TimeTrace collector is already active") {}
+};
+
 class CollectorLock {
 public:
     CollectorLock();
