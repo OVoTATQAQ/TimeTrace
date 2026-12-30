@@ -1,9 +1,8 @@
-# Privacy (development prototype)
+# TimeTrace 隐私说明
 
-- Windows collector records the executable filename and timing only. It does not record window titles, websites, screenshots, text entry, or keyboard content.
-- Android collector uses Usage Access only after a user grants special access in Settings. It records app package identifiers and observed lifecycle timing intervals.
-- Neither component includes an Internet connection nor analytics tracker. No automatic upload exists in this prototype.
-- Windows records: `%LOCALAPPDATA%\TimeTrace\segments.jsonl`, `device_id.txt`.
-- Android snapshot is in its private app files and can be exported to a user-selected location.
-- Deleting logs and app data deletes stored data; exporting files creates additional copies controlled by the user.
-- Device identifiers are randomly generated installation IDs, not hardware serial numbers. Logs may still reveal personal behavior and should be kept private.
+- Windows 版由用户启动后，采样前台程序的可执行文件名和时间。空闲判断使用距上次输入的时间，不读取键值、输入内容、窗口标题、网址、截图或完整路径。关闭程序即可停止。
+- Windows 默认把记录和随机设备标识写到 `%LOCALAPPDATA%\TimeTrace\segments.jsonl` 和 `device_id.txt`。关闭程序后可以自行备份或删除。删除设备标识会使下次启动获得新标识。
+- Android 版只在手动授权并点击读取后查询最近 24 小时的系统事件。应用包名和已结束区间写入私有快照。Activity 类名只用于内存中的事件匹配，不写入快照。读取成功会替换快照。关掉权限不自动删除旧记录，清除应用数据可删除本机快照和安装标识。
+- 两端使用随机安装标识，不使用设备序列号。原始记录、导出副本和统计报告都可能反映个人作息。文件以明文保存在当前用户或应用的存储区域，保护设备和备份的访问权限很重要。
+- 当前构建不提供遥测、联网同步或自动上传。Android 文件选择器可能由第三方云盘提供，请自行选择本地或其他保存位置。清除本机数据不会移除已导出的副本。
+- 提交问题时请使用合成数据，避免上传真实日志、设备 ID 或报告。仓库的 Actions 测试只用虚构记录。

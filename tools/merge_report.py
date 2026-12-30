@@ -12,38 +12,68 @@ import json
 from pathlib import Path
 import re
 import sys
+from tempfile import NamedTemporaryFile
 
 REQUIRED = {"segment_id", "device_id", "app_id", "start_ms", "end_ms", "source", "confidence"}
+SOURCES = {"windows_foreground_poll", "android_usage_events"}
+CONFIDENCES = {"observed", "estimated"}
+
+
+def _unique_keys(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError("duplicate field")
+        obj[key] = value
+    return obj
+
+
+def validate_segment(row):
+    """Mirror activity-segment.schema.json v1 plus the half-open interval rule."""
+    if not isinstance(row, dict) or row.keys() != REQUIRED:
+        raise ValueError("expected exactly the seven v1 fields")
+    for field in ("segment_id", "device_id", "app_id", "source", "confidence"):
+        value = row[field]
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"invalid {field}")
+        value.encode("utf-8")  # Reject unpaired surrogates before rendering or exporting.
+    if row["source"] not in SOURCES or row["confidence"] not in CONFIDENCES:
+        raise ValueError("unknown source or confidence")
+    start, end = row["start_ms"], row["end_ms"]
+    if type(start) is not int or type(end) is not int or not 0 <= start < end:
+        raise ValueError("invalid interval")
+    return row
 
 
 def load_segments(paths):
-    seen_ids = set()
+    seen_ids = {}
     seen_intervals = set()
     result = []
     for filename in paths:
-        with Path(filename).open("r", encoding="utf-8-sig") as stream:
-            for line_no, line in enumerate(stream, 1):
-                if not line.strip():
+        with Path(filename).open("rb") as stream:
+            for line_no, raw in enumerate(stream, 1):
+                if not raw.strip():
                     continue
                 try:
-                    row = json.loads(line)
-                    if not isinstance(row, dict) or not REQUIRED.issubset(row):
-                        raise ValueError("missing required fields")
-                    start, end = row["start_ms"], row["end_ms"]
-                    if type(start) is not int or type(end) is not int or not (0 <= start < end):
-                        raise ValueError("invalid interval")
-                    if not all(isinstance(row[k], str) and row[k] for k in
-                               ("segment_id", "device_id", "app_id", "source", "confidence")):
-                        raise ValueError("invalid string field")
-                    identity = (row["device_id"], row["segment_id"])
-                    dedup = (row["device_id"], row["app_id"], start, end)
-                    if identity in seen_ids or dedup in seen_intervals:
+                    line = raw.decode("utf-8-sig" if line_no == 1 else "utf-8")
+                    if not line.strip():
                         continue
-                    seen_ids.add(identity)
-                    seen_intervals.add(dedup)
-                    result.append(row)
-                except (ValueError, json.JSONDecodeError) as ex:
-                    print(f"Warning: skipped {filename}:{line_no}: {ex}", file=sys.stderr)
+                    row = validate_segment(json.loads(line, object_pairs_hook=_unique_keys))
+                    identity = (row["device_id"], row["segment_id"])
+                    previous = seen_ids.setdefault(identity, row)
+                    if previous != row:
+                        raise ValueError("conflicting segment ID on the same device")
+                    interval = (row["device_id"], row["app_id"], row["start_ms"], row["end_ms"])
+                    if interval not in seen_intervals:
+                        seen_intervals.add(interval)
+                        result.append(row)
+                except (ValueError, RecursionError) as ex:
+                    # Never echo a rejected row, arbitrary field value or malformed bytes.
+                    if isinstance(ex, (UnicodeError, json.JSONDecodeError, RecursionError)):
+                        reason = "invalid UTF-8 or JSON"
+                    else:
+                        reason = str(ex)
+                    print(f"Warning: skipped {filename}:{line_no}: {reason}", file=sys.stderr)
     return result
 
 
@@ -77,9 +107,15 @@ def parse_offset(value):
 def get_report(rows, local_date=None, tz=timezone(timedelta(hours=8))):
     begin_ms = end_ms = None
     if local_date is not None:
+        # UTC timedelta arithmetic also works at the edges of the calendar on Windows.
         local_begin = datetime.combine(local_date, datetime.min.time(), tzinfo=tz)
-        begin_ms = int(local_begin.timestamp() * 1000)
-        end_ms = int((local_begin + timedelta(days=1)).timestamp() * 1000)
+        epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+        begin_ms = (local_begin - epoch) // timedelta(milliseconds=1)
+        if local_date == date.max:
+            end_ms = begin_ms + 86_400_000
+        else:
+            following = local_begin + timedelta(days=1)
+            end_ms = (following - epoch) // timedelta(milliseconds=1)
     spans = []
     per_device_spans = defaultdict(list)
     per_app_spans = defaultdict(list)
@@ -102,8 +138,23 @@ def get_report(rows, local_date=None, tz=timezone(timedelta(hours=8))):
         "unique_ms": unique_ms,
         "overlap_ms": device_total_ms - unique_ms,
         "per_device_ms": dict(sorted(per_device.items())),
-        "per_app_ms": dict(sorted(per_app.items(), key=lambda pair: -pair[1])),
+        "per_app_ms": dict(sorted(per_app.items(), key=lambda pair: (-pair[1], pair[0]))),
     }
+
+
+def write_report(output, report, files):
+    """Prevent a mistyped --json destination from replacing the original log."""
+    if output.exists() and any(output.samefile(source) for source in files):
+        raise ValueError("report destination must differ from every input file")
+    tmp = NamedTemporaryFile(mode="w", encoding="utf-8", dir=output.parent, delete=False)
+    temp = Path(tmp.name)
+    try:
+        with tmp:
+            json.dump(report, tmp, indent=2, ensure_ascii=False)
+            tmp.write("\n")
+        temp.replace(output)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def main():
@@ -116,9 +167,18 @@ def main():
     args = parser.parse_args()
     try:
         report = get_report(load_segments(args.files), args.date, args.tz_offset)
-    except OSError as ex:
+        if args.json:
+            write_report(args.json, report, args.files)
+    except (OSError, ValueError) as ex:
         parser.error(str(ex))
-    minutes = lambda ms: f"{ms / 60000:.1f} min"
+
+    def minutes(ms):
+        tenths = (ms + 3000) // 6000
+        return f"{tenths // 10}.{tenths % 10} min"
+
+    def label(value):
+        return "".join(c if c.isprintable() else f"\\u{ord(c):04x}" for c in value)
+
     print("TimeTrace offline report")
     print(f"Segments: {report['segments']}")
     print(f"Device cumulative time: {minutes(report['device_total_ms'])}")
@@ -126,12 +186,11 @@ def main():
     print(f"Overlapping time: {minutes(report['overlap_ms'])}")
     print("Per device:")
     for device, ms in report["per_device_ms"].items():
-        print(f"  {device}: {minutes(ms)}")
+        print(f"  {label(device)}: {minutes(ms)}")
     print("Top apps:")
     for app, ms in list(report["per_app_ms"].items())[:15]:
-        print(f"  {app}: {minutes(ms)}")
+        print(f"  {label(app)}: {minutes(ms)}")
     if args.json:
-        args.json.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
         print(f"Wrote {args.json}")
 
 

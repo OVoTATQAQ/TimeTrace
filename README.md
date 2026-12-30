@@ -1,114 +1,95 @@
-# TimeTrace — Windows + Android 使用记录器（开源原型）
+# TimeTrace
 
-> **v0.1.0-dev · 可研究和试运行的代码原型，不是完整产品或预编译安装包。**
+Windows 和 Android 的本地应用使用记录器。两端把已结束的前台活动写成相同的 JSONL 文件，在电脑上离线统计每日用时和多设备重叠时间。
 
-**目标：** 自动/手动采集 Windows、Android 上前台应用的使用区间，保存为一致的 JSONL，再离线合并，计算设备累计与跨设备去重使用时间。许可证：MIT。
+**v0.1.0-dev · 开发预览**　[构建记录](https://github.com/OVoTATQAQ/TimeTrace/actions/workflows/test.yml) · [隐私说明](PRIVACY.md) · [验证清单](docs/05_BUILD_AUDIT.md) · [开发路线图](docs/03_ROADMAP.md)
 
-## 30 秒理解现阶段完成度
+## 先用示例看看统计结果
 
-| 模块 | 状态 | 说明 |
-|---|---|---|
-| Windows C++20 采集器 | ✅ 已写源码 | 1 秒采样、120 秒空闲阈值、每 30 秒落盘、Ctrl+C 停止 |
-| Android Kotlin 原型 | ✅ 已写源码 | 手动授权、读取最近 24h 已结束应用事件、JSONL 导出 |
-| 通用数据协议 | ✅ 已写源码 | `protocol/activity-segment.schema.json` |
-| 跨设备数据分析 | ✅ 已测试 | 本地 Python 工具支持去重、按日查询和设备并集时长 |
-| 实际 Windows 编译 / Android 真机测试 | ⏳ 待开发者在对应设备完成 | 生成环境无 Windows SDK 和 Android SDK，未声称已编译成功 |
-| SQLite / 后台 Android WorkManager | 🔜 下一里程碑 | 目前 Windows JSONL 落盘；Android 手动读取 |
-| 局域网自动配对同步 / Qt 图形界面 | 🔜 后续里程碑 | 尚未实现；当前通过文件手动传输 |
-
-## 1. Windows 端立即运行
-
-**前置：** Windows 10/11、Visual Studio 2022（安装“使用 C++ 的桌面开发”）、CMake 3.20+。
-
-打开 PowerShell，在本项目根目录执行：
+在仓库根目录用 Python 3.10 以上版本运行，无需安装依赖或启动采集。
 
 ```powershell
-cmake -S apps/windows -B apps/windows/build -G "Visual Studio 17 2022" -A x64
-cmake --build apps/windows/build --config Release
-.\apps\windows\build\Release\timetrace-collector.exe
+python tools/merge_report.py protocol/examples/demo.jsonl --date 2026-10-26 --tz-offset +08:00
 ```
 
-运行后，在不同应用之间切换，至少持续使用 30 秒，然后按 `Ctrl+C` 停止采集。日志默认写入：
+示例是三条虚构记录。按北京时间，电脑从前一天 23:50 持续到当天 00:10，早上 09:00–11:00 又使用了两小时。手机在 10:30–11:30 使用了一小时。
 
-```
-%LOCALAPPDATA%\TimeTrace\segments.jsonl
-```
+| 指标 | 结果 | 计算方式 |
+| --- | ---: | --- |
+| 电脑 | 130 分钟 | 午夜前的 10 分钟归前一天 |
+| 手机 | 60 分钟 | 同一设备内重叠只算一次 |
+| 设备累计 | 190 分钟 | 各设备用时相加 |
+| 去重用时 | 160 分钟 | 至少一台设备活跃的时间 |
+| 重复计入 | 30 分钟 | 设备累计减去重用时，双设备时就是重叠时间 |
 
-此原型默认识别 `.exe` 可执行文件名称，不记录窗口标题、网址、键盘内容、截图。没有前台窗口或超过 120 秒未输入时暂停计时。
+同一应用按 `app_id` 取并集。多台设备同时活跃时，重复计入值可能大于重叠区间的实际长度。未观测到的时间不补算。协议见 [v1 字段说明](protocol/README.md)。
 
-**注意：** 阈值判断以采样时刻为准，视频播放等无键鼠输入场景会被标成空闲；某些 UWP / 高权限应用无法识别。电脑休眠、时钟跳变和关闭控制台窗口可能使少量边界时长不精确。
+## 试用已有构建
 
-## 2. Android 端立即试运行
+打开 [GitHub Actions](https://github.com/OVoTATQAQ/TimeTrace/actions/workflows/test.yml)，选择与要试用的分支和提交一致、全部检查通过的一次运行，在页面底部的 **Artifacts** 下载并解压。下载通常需登录，产物保留 14 天。
 
-**前置：** Android 10+ 手机、Android Studio、JDK 17；首次构建需要联网下载 Gradle 插件与 Android SDK。
+| 下载项 | 用途 |
+| --- | --- |
+| `TimeTrace-Windows-x64` | Windows 10/11 x64 控制台程序 `timetrace-collector.exe`，没有安装或自启动步骤 |
+| `TimeTrace-Android-debug` | Android 10+ 调试包 `app-debug.apk`，仅供测试 |
+| `Android-reports` | JVM 单元测试和 Android Lint 报告 |
 
-阅读 [`apps/android/README.md`](apps/android/README.md) 详细说明。Gradle 配置和 Kotlin 源码已附上；由于当前生成环境无法获取并验证 Gradle Wrapper JAR，**未打包 wrapper 脚本/JAR**。使用本机 Gradle 8.11.1 在 `apps/android` 执行：
+Windows 程序未做代码签名。APK 使用临时调试证书签名，不同构建可能无法直接覆盖安装。**卸载应用前先导出需要保留的快照。** 没有正式安装包、云账号或自动跨设备同步。
 
-```bash
-gradle wrapper --gradle-version 8.11.1
-```
+### Windows
 
-然后 Android Studio 打开 `apps/android`，运行应用，在系统“使用情况访问”设置中给 TimeTrace 授权，点击“读取最近 24 小时”→“导出活动记录 JSONL”。
+在解压目录打开 PowerShell，运行 `.\timetrace-collector.exe` 即开始采集。切换几次应用后按 **Ctrl+C** 停止。日志追加到 `%LOCALAPPDATA%\TimeTrace\segments.jsonl`，随机安装标识保存在同目录的 `device_id.txt`。
 
-没有 Gradle 命令行时，可在 Android Studio 中新建 Empty Views Activity 项目，复制 `app/src/main` 下的 Kotlin 与 manifest，按 `app/build.gradle.kts` 适配配置。
+- 每秒采样一次，记录可执行文件名和起止时间。窗口标题、完整路径、网址、输入内容和截图不会写入日志。
+- 没有可识别的前台应用或键鼠空闲达到 120 秒会暂停计时。看视频时可能误判为空闲。程序切换或连续活动约 30 秒即写入一个区间。
+- 采样间隔超过 5 秒或时钟回拨时，先前区间截到上一次采样。尚未专门监听锁屏、挂起或注销。强制关闭可能丢失最后一个未提交片段。
 
-使用 Android 文件管理器或 USB 将导出的 `timetrace-android.jsonl` 复制到电脑上。
+### Android
 
-## 3. 离线合并两台设备的活动
+安装后，在系统「使用情况访问」中给 TimeTrace 授权，返回后点 **读取最近 24 小时**，再点 **导出上次快照为 JSONL**。用 USB 或自己选择的方式把导出文件放到电脑上。详见 [Android 构建与试用](apps/android/README.md)。
 
-**前置：** Python 3.10+，不需要 pip 安装任何库。根目录 PowerShell 示例：
+仅手动读取，成功读取会替换上次快照。撤权会停止后续读取，已保存的快照仍可导出。事件缺失、多窗口和系统时间变化都可能影响结果。前台时间不能直接代表专注程度。
+
+### 合并自己的记录
 
 ```powershell
-python tools/merge_report.py "$env:LOCALAPPDATA\TimeTrace\segments.jsonl" ".\timetrace-android.jsonl" --tz-offset +08:00
+python tools/merge_report.py "$env:LOCALAPPDATA\TimeTrace\segments.jsonl" ".\timetrace-android.jsonl" --tz-offset +08:00 --json report.json
 ```
 
-筛选指定本地日期并保存结果：
+加 `--date 2026-10-26` 只统计指定日期，省略则汇总全部记录。时区默认固定 UTC+08:00，负偏移请写成 `--tz-offset=-05:00`。相同记录重复导入不会重复计时。坏行会被跳过并警告，请先检查警告再使用报告。报告包含设备和应用标识，请勿上传真实日志或报告。
+
+## 从源码构建
+
+### Windows · C++20
+
+安装 Visual Studio 2022 的「使用 C++ 的桌面开发」工作负载、Windows SDK 和 CMake 3.20+。在仓库根目录执行以下命令。
 
 ```powershell
-python tools/merge_report.py "$env:LOCALAPPDATA\TimeTrace\segments.jsonl" ".\timetrace-android.jsonl" --date 2026-10-26 --tz-offset +08:00 --json report.json
+cmake -S apps/windows -B build/windows -G "Visual Studio 17 2022" -A x64
+cmake --build build/windows --config Release --parallel
+ctest --test-dir build/windows -C Release --output-on-failure --no-tests=error
+.\build\windows\Release\timetrace-collector.exe
 ```
 
-输出三种指标：**设备累计时长（各设备分别去重后求和）**、**跨设备并集时长** 和 **设备重叠时长**。相同设备的重复导入和同一设备内部重叠区间都会去重。
+也可使用带 C++20 的 MinGW-w64 和 Ninja。改用独立目录配置 `cmake -S apps/windows -B build/mingw -G Ninja -DCMAKE_BUILD_TYPE=Release`，再运行 `cmake --build build/mingw` 和 `ctest --test-dir build/mingw --output-on-failure`。可执行程序直接位于 `build/mingw`。
 
-## 4. 运行已有测试
+### Android · Kotlin
 
-```bash
+安装 JDK 17、Android SDK Platform 35 和 Build Tools 35.0.0，配置 `ANDROID_HOME` 或 Android Studio 的 SDK 路径。仓库内含 Gradle 8.11.1 Wrapper，首次构建需联网下载依赖。
+
+```powershell
+cd apps/android
+.\gradlew.bat --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+```
+
+### Python 测试
+
+```powershell
 python -m unittest discover -s tests -v
 ```
 
-本地已有 6 个合并与去重单元测试；GitHub Actions 配置了 Python 测试和 Windows CMake 构建。
+## 开发边界
 
-## 5. 代码结构
+当前版本使用 JSONL 做本地交换。SQLite、Android 持久补采、Qt 界面和安全的局域网配对同步仍在 [产品需求](docs/01_PRD.md) 和 [架构草案](docs/02_ARCHITECTURE.md) 中规划。查看 [构建审查和真机测试清单](docs/05_BUILD_AUDIT.md) 了解自动检查的覆盖范围。
 
-```
-apps/windows/          # Win32/C++20 控制台采集器（零第三方依赖）
-apps/android/          # Kotlin/Android 平台采集原型
-protocol/              # 规范化活动区间 JSON Schema
-tools/                 # 离线跨设备统计脚本
-tests/                 # Python 自动化测试
-docs/                  # PRD、架构、路线图、Issues 模板
-.github/workflows/     # CI
-```
-
-## 6. 当前原型的重要限制
-
-- 没有 SQLite 和 HTTP 配对同步；数据通过 JSONL 交换。
-- Windows 没有 Qt UI，也不是系统服务；关闭程序后就不再记录。
-- Android 只在用户点击按钮时读取最近 24 小时的已完成事件；不保证完整历史，也不后台定期采集。
-- `UsageStatsManager` 读取的生命周期事件**不等于真实目光关注或有效学习时间**。
-- Windows 只收集可读到可执行文件路径的前台应用，未记录窗口名称（隐私优先）。
-- 所有数据保存在设备本地；发送导出文件给别人就相当于分享你的使用记录，**请勿公开上传真实日志到 GitHub**。
-
-## 7. 下一步建议
-
-1. 在自己的 Windows 机器上先编译运行，验证记录是否可用。
-2. 在 Android 真机执行“授权→读取→导出”，检查数据是否符合预期。
-3. 运行离线合并脚本并检查重叠时间。
-4. 将 Windows JSONL 持久化升级到 SQLite，并加入系统锁屏事件监听。
-5. 将 Android 手动采集改成可恢复的 WorkManager 轮询/增量补采；再做安全局域网配对同步。
-
-请参阅 [`docs/01_PRD.md`](docs/01_PRD.md) 和 [`docs/03_ROADMAP.md`](docs/03_ROADMAP.md) 了解完整愿景。两份规划文档描述的是**目标状态**，不表示这些功能已在本原型中实现。
-
-## 8. 贡献和安全
-
-欢迎提交 Issues 和 PR。请避免包含真实个人使用记录的数据样本。参见 `CONTRIBUTING.md`、`PRIVACY.md` 和 `SECURITY.md`。
+项目代码采用 [MIT](LICENSE) 许可。Gradle Wrapper 和脚本按 [Apache 2.0](apps/android/gradle/wrapper/LICENSE) 分发。欢迎按 [贡献指南](CONTRIBUTING.md) 提交合成测试用例，涉及隐私问题请参阅 [安全说明](SECURITY.md)。

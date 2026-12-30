@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">TimeTrace</string>
+    <string name="title">TimeTrace · 应用使用时间</string>
+    <string name="notice">手动读取最近 24 小时内已结束的应用区间。只在本机保存应用包名和时间，不记录屏幕内容或输入，也不在后台采集。</string>
+    <string name="open_settings">打开使用情况访问设置</string>
+    <string name="read_usage">读取最近 24 小时</string>
+    <string name="export_jsonl">导出上次快照为 JSONL</string>
+    <string name="access_required">请先在系统设置中为 TimeTrace 开启「使用情况访问」，再返回这里读取。</string>
+    <string name="access_ready">已获得使用情况访问权限，点击读取后才会采集。</string>
+    <string name="settings_unavailable">请在系统设置中手动找到使用情况访问权限。</string>
+    <string name="picker_unavailable">未找到可用的系统文件选择器。</string>
+    <string name="reading">正在读取应用事件…</string>
+    <string name="read_failed">读取失败，未更新快照。请确认已解锁并允许使用情况访问，再重试。</string>
+    <string name="read_count">共 %1$d 个已结束的区间，以下按时长列出前 20 个应用。\n\n</string>
+    <string name="no_data">未发现完整区间。请切换应用后返回重试。\n</string>
+    <string name="row">%1$s　%2$.1f 分钟\n</string>
+    <string name="coverage">\n不计入未结束的活动。缺少开始事件、锁屏或分屏时，记录可能不完整。</string>
+    <string name="read_first">请先读取活动记录</string>
+    <string name="export_ok">已导出上次保存的快照</string>
+    <string name="export_failed">导出失败。请检查保存位置和剩余空间。</string>
+</resources>
