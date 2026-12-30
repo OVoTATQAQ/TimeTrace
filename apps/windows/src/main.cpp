@@ -1,177 +1,169 @@
-// TimeTrace Windows foreground application collector (console MVP).
-// Logs app executable names, not window titles, URLs, screenshots or keystrokes.
-// Windows 10/11, C++20, Win32 API. Zero third-party dependencies.
+#include "capture.h"
+
 #include <windows.h>
-#include <objbase.h>
-#include "collector_core.h"
 
 #include <atomic>
+#include <charconv>
 #include <chrono>
-#include <cstdint>
-#include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <stdexcept>
-#include <string>
+#include <set>
+#include <string_view>
 #include <thread>
-#include <vector>
 
-namespace fs = std::filesystem;
-using Clock = std::chrono::system_clock;
+using namespace timetrace;
 
-static std::atomic_bool running{true};
-static constexpr std::uint64_t kIdleThresholdMs = 120'000;
+namespace {
+std::atomic_bool running{true};
 
-static std::int64_t utc_ms() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-        Clock::now().time_since_epoch()).count();
+BOOL WINAPI console_handler(DWORD signal) {
+    if (signal != CTRL_C_EVENT && signal != CTRL_BREAK_EVENT) return FALSE;
+    running.store(false);
+    return TRUE;
 }
 
-static std::string to_utf8(const std::wstring& src) {
-    if (src.empty()) return {};
-    int n = WideCharToMultiByte(CP_UTF8, 0, src.data(), static_cast<int>(src.size()),
-                                nullptr, 0, nullptr, nullptr);
-    if (n <= 0) return {};
-    std::string out(static_cast<std::size_t>(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, src.data(), static_cast<int>(src.size()),
-                        out.data(), n, nullptr, nullptr);
-    return out;
+constexpr auto help = R"(TimeTrace - local Windows activity
+  timetrace-collector [collect] [--data-dir DIR]
+  timetrace-collector import INPUT.jsonl [--data-dir DIR]
+  timetrace-collector report [filters] [--data-dir DIR]
+  timetrace-collector export OUTPUT.jsonl|OUTPUT.csv [filters] [--data-dir DIR]
+
+Filters: --date YYYY-MM-DD [--tz-offset +08:00] OR --from-ms N --to-ms N
+         --app windows:Editor.exe --device ID
+Report clips to the selected time range. Export keeps whole intersecting records.
+Outputs are never overwritten. Only collect starts foreground recording (Ctrl+C stops).
+)";
+
+Millis parse_number(std::string_view value) {
+    Millis result = 0;
+    const auto end = value.data() + value.size();
+    const auto [pos, error] = std::from_chars(value.data(), end, result);
+    if (error != std::errc{} || pos != end || result < 0) throw std::invalid_argument("Expected a non-negative integer");
+    return result;
 }
 
-static std::string make_guid() {
-    GUID guid{};
-    if (FAILED(CoCreateGuid(&guid))) return {};
-    wchar_t text[40]{};
-    if (!StringFromGUID2(guid, text, 40)) return {};
-    std::wstring value(text);
-    // strip surrounding braces
-    if (value.size() > 2) value = value.substr(1, value.size() - 2);
-    return to_utf8(value);
+int offset(const std::string& value) {
+    if (value == "Z") return 0;
+    if (value.size() != 6 || (value[0] != '+' && value[0] != '-') || value[3] != ':')
+        throw std::invalid_argument("Expected +HH:MM, -HH:MM or Z");
+    auto h = parse_number(value.substr(1, 2)), m = parse_number(value.substr(4, 2));
+    if (h > 14 || m > 59 || h * 60 + m > 840) throw std::invalid_argument("Invalid offset");
+    return static_cast<int>(h * 60 + m) * (value[0] == '-' ? -1 : 1);
 }
 
-static fs::path data_dir() {
-    DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", nullptr, 0);
-    if (!length) throw std::runtime_error("LOCALAPPDATA is unavailable");
-    std::vector<wchar_t> buffer(length);
-    const DWORD size = GetEnvironmentVariableW(L"LOCALAPPDATA", buffer.data(), length);
-    if (!size || size >= length) {
-        throw std::runtime_error("Cannot locate LOCALAPPDATA");
+void report_import(const ImportResult& result) {
+    std::cerr << "Inserted " << result.inserted << ", duplicates " << result.duplicate
+              << ", invalid " << result.invalid << ", conflicts " << result.conflicts << '\n';
+    if (!result.problem_lines.empty()) {
+        std::cerr << "Check input lines:";
+        for (auto number : result.problem_lines) std::cerr << ' ' << number;
+        std::cerr << '\n';
     }
-    fs::path p(buffer.data());
-    p /= L"TimeTrace";
-    fs::create_directories(p);
-    return p;
 }
 
-static std::string get_device_id(const fs::path& folder) {
-    const auto file = folder / L"device_id.txt";
-    {
-        std::ifstream stream(file);
-        std::string id;
-        if (std::getline(stream, id) && id.size() == 36) {
-            GUID parsed{};
-            const std::wstring value = L"{" + std::wstring(id.begin(), id.end()) + L"}";
-            if (SUCCEEDED(CLSIDFromString(value.c_str(), &parsed))) return id;
+struct Options {
+    std::string command = "collect";
+    fs::path folder, file;
+    Query query;
+    Format format = Format::jsonl;
+};
+
+Options parse_options(int argc, wchar_t** argv) {
+    Options options;
+    int i = 1;
+    if (i < argc && !std::wstring_view(argv[i]).starts_with(L"--")) options.command = to_utf8(argv[i++]);
+    if (options.command == "export" || options.command == "import") {
+        if (i == argc || std::wstring_view(argv[i]).starts_with(L"--"))
+            throw std::invalid_argument("Missing import or export path");
+        options.file = argv[i++];
+        if (options.command == "export") {
+            if (options.file.extension() == L".csv") options.format = Format::csv;
+            else if (options.file.extension() != L".jsonl")
+                throw std::invalid_argument("Export to a new .jsonl or .csv file");
         }
-        if (fs::exists(file)) throw std::runtime_error("Cannot read a valid device ID; preserve device_id.txt and check it");
+    } else if (options.command != "report" && options.command != "collect") {
+        throw std::invalid_argument("Unknown command. Use --help");
     }
-    const std::string id = make_guid();
-    if (id.empty()) throw std::runtime_error("Could not create device ID");
-    std::ofstream stream(file, std::ios::binary | std::ios::trunc);
-    if (!stream) throw std::runtime_error("Cannot write device ID");
-    stream << id << '\n';
-    stream.flush();
-    if (!stream) throw std::runtime_error("Failed to persist device ID");
-    return id;
-}
-
-// 32-bit uptime ticks are intentionally subtracted as DWORD (wrap-safe for short intervals).
-static bool user_is_idle() {
-    LASTINPUTINFO info{};
-    info.cbSize = sizeof(info);
-    if (!GetLastInputInfo(&info)) return true;
-    const DWORD delta = static_cast<DWORD>(GetTickCount() - info.dwTime);
-    return static_cast<std::uint64_t>(delta) >= kIdleThresholdMs;
-}
-
-static std::string active_executable() {
-    if (user_is_idle()) return {};
-    HWND hwnd = GetForegroundWindow();
-    if (!hwnd) return {};
-    DWORD pid = 0;
-    GetWindowThreadProcessId(hwnd, &pid);
-    if (!pid) return {};
-
-    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!h) return {}; // unknown/privileged apps are not invented
-    std::vector<wchar_t> buffer(32768);
-    DWORD size = static_cast<DWORD>(buffer.size());
-    BOOL ok = QueryFullProcessImageNameW(h, 0, buffer.data(), &size);
-    CloseHandle(h);
-    if (!ok || !size) return {};
-    fs::path exe(std::wstring(buffer.data(), size));
-    const auto name = to_utf8(exe.filename().wstring());
-    return name.empty() ? std::string{} : "windows:" + name;
-}
-
-static void append_segment(const fs::path& filename, const std::string& device,
-                           const timetrace::Interval& interval) {
-    const std::string id = make_guid();
-    if (id.empty()) throw std::runtime_error("Cannot generate segment ID");
-    std::ofstream out(filename, std::ios::binary | std::ios::app);
-    if (!out) throw std::runtime_error("Cannot open event log");
-    out << timetrace::json_line(id, device, interval);
-    out.flush();
-    if (!out) throw std::runtime_error("Cannot persist event segment");
-}
-
-static BOOL WINAPI console_handler(DWORD signal) {
-    switch (signal) {
-        case CTRL_C_EVENT:
-        case CTRL_BREAK_EVENT:
-            running.store(false);
-            return TRUE;
-        default: return FALSE;
+    std::string date;
+    int zone = 480;
+    std::set<std::string> seen;
+    for (; i < argc; ++i) {
+        const auto key = to_utf8(argv[i]);
+        if (++i >= argc || !seen.insert(key).second || !*argv[i]) throw std::invalid_argument("Missing or duplicate option");
+        if (key == "--data-dir") {
+            options.folder = argv[i];
+            continue;
+        }
+        if (options.command != "report" && options.command != "export")
+            throw std::invalid_argument("Filters apply only to report and export");
+        const auto value = to_utf8(argv[i]);
+        if (key == "--date") date = value;
+        else if (key == "--tz-offset") zone = offset(value);
+        else if (key == "--app") options.query.app = value;
+        else if (key == "--device") options.query.device = value;
+        else if (key == "--from-ms") options.query.begin = parse_number(value);
+        else if (key == "--to-ms") options.query.end = parse_number(value);
+        else throw std::invalid_argument("Unknown option. Use --help");
     }
+    if (options.folder.empty()) options.folder = default_folder();
+    if (!date.empty()) {
+        if (seen.contains("--from-ms") || seen.contains("--to-ms") ||
+            date.size() != 10 || date[4] != '-' || date[7] != '-') throw std::invalid_argument("Use a date or a range");
+        const auto day = calendar_day(static_cast<int>(parse_number(date.substr(0, 4))),
+                                      static_cast<unsigned>(parse_number(date.substr(5, 2))),
+                                      static_cast<unsigned>(parse_number(date.substr(8, 2))), zone);
+        options.query.begin = day.begin;
+        options.query.end = day.end;
+    } else if (seen.contains("--tz-offset")) throw std::invalid_argument("Use --tz-offset with --date");
+    if (options.query.begin >= options.query.end) throw std::invalid_argument("Invalid time range");
+    return options;
 }
+} // namespace
 
-int main() {
-    HANDLE mutex = CreateMutexW(nullptr, FALSE, L"Local\\TimeTraceCollector");
-    if (!mutex) {
-        std::cerr << "Cannot create collector mutex.\n";
-        return 1;
-    }
-    if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        std::cerr << "Collector already running in this session.\n";
-        CloseHandle(mutex);
-        return 1;
-    }
+int wmain(int argc, wchar_t** argv) {
     try {
-        if (!SetConsoleCtrlHandler(console_handler, TRUE)) {
-            throw std::runtime_error("Cannot install Ctrl+C handler");
+        if (argc == 2 && std::wstring_view(argv[1]) == L"--help") {
+            std::cout << help;
+            return 0;
         }
-        const fs::path folder = data_dir();
-        const fs::path output = folder / L"segments.jsonl";
-        const std::string device = get_device_id(folder);
-        std::cout << "TimeTrace Windows collector (MVP)\n"
-                  << "Output: " << to_utf8(output.wstring()) << "\n"
-                  << "Press Ctrl+C to stop. No window titles or key presses are recorded.\n";
-        timetrace::Collector collector;
-        const auto persist = [&](const timetrace::Interval& interval) {
-            append_segment(output, device, interval);
-        };
+        const auto args = parse_options(argc, argv);
+        const auto db = args.folder / L"timetrace.sqlite3";
+        if (args.command == "import" && !fs::is_regular_file(args.file))
+            throw std::invalid_argument("Input file is unavailable");
+        if ((args.command == "report" || args.command == "export") && !fs::exists(db))
+            throw std::runtime_error("No database found. Import records or start collection first");
+        Store store(db);
+        if (args.command == "import") {
+            const auto result = store.import_jsonl(args.file);
+            report_import(result);
+            return result.invalid || result.conflicts ? 2 : 0;
+        }
+        if (args.command == "report" || args.command == "export") {
+            const auto rows = store.query(args.query);
+            if (args.command == "report") {
+                std::cout << summary_json(summarize(rows, args.query), rows.size()) << '\n';
+            } else {
+                export_records(args.file, rows, args.format);
+                std::cout << "Exported " << rows.size() << " records.\n";
+            }
+            return 0;
+        }
+
+        if (!SetConsoleCtrlHandler(console_handler, TRUE)) throw std::runtime_error("Cannot install Ctrl+C handler");
+        Capture capture(store, args.folder);
+        if (const auto imported = store.migrate_legacy(args.folder / L"segments.jsonl")) report_import(*imported);
+        if (capture.recovered()) std::cout << "Recovered the last observed checkpoint.\n";
+        std::cout << "TimeTrace recording foreground application names and times.\n"
+                  << "Local SQLite: " << to_utf8(db.wstring()) << "\nPress Ctrl+C to stop.\n" << std::flush;
         while (running.load()) {
-            const auto next = active_executable();
-            collector.sample(utc_ms(), next, persist);
+            capture.poll();
             std::this_thread::sleep_for(std::chrono::seconds(1));
         }
-        collector.sample(utc_ms(), {}, persist);
+        capture.pause();
         std::cout << "Stopped.\n";
-    } catch (const std::exception& e) {
-        std::cerr << "TimeTrace error: " << e.what() << '\n';
-        CloseHandle(mutex);
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << "TimeTrace: " << error.what() << '\n';
         return 1;
     }
-    CloseHandle(mutex);
-    return 0;
 }
