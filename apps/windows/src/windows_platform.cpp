@@ -92,7 +92,7 @@ CollectorLock::CollectorLock() {
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
         CloseHandle(handle_);
         handle_ = nullptr;
-        throw std::runtime_error("Another TimeTrace collector is already active");
+        throw CollectorBusy();
     }
 }
 

@@ -141,7 +141,7 @@ constexpr int app_id = 1414820451; // ASCII TTrc
 constexpr int schema_version = 2;
 } // namespace
 
-Store::Store(const fs::path& database) {
+Store::Store(const fs::path& database) : legacy_file_(database.parent_path() / L"segments.jsonl") {
     if (!database.parent_path().empty()) fs::create_directories(database.parent_path());
     const auto path = to_utf8(database.wstring());
     const auto rc = sqlite3_open_v2(path.c_str(), &db_,
@@ -243,11 +243,14 @@ ImportResult Store::import_locked(const fs::path& file) {
         const auto row = oversize ? std::optional<Record>{} : parse_record(line);
         if (!row) ++result.invalid;
         else {
-            switch (writer.run(*row)) {
-                case InsertResult::inserted: ++result.inserted; return;
-                case InsertResult::duplicate: ++result.duplicate; return;
-                case InsertResult::conflict: ++result.conflicts; break;
+            const auto status = writer.run(*row);
+            if (status != InsertResult::conflict) {
+                if (status == InsertResult::inserted) ++result.inserted;
+                else ++result.duplicate;
+                result.latest_end = std::max(result.latest_end, row->end_ms);
+                return;
             }
+            ++result.conflicts;
         }
         if (result.problem_lines.size() < 10) result.problem_lines.push_back(line_no);
     };
@@ -276,6 +279,11 @@ ImportResult Store::import_locked(const fs::path& file) {
 ImportResult Store::import_jsonl(const fs::path& file) {
     Transaction transaction(db_);
     auto result = import_locked(file);
+    // A manual import of the old collector file counts as migration too. Otherwise
+    // deleting a device before the first recording would bring its rows back.
+    std::error_code ignored;
+    if (fs::equivalent(file, legacy_file_, ignored))
+        exec(db_, "INSERT OR IGNORE INTO metadata VALUES('legacy_jsonl_imported','1')");
     transaction.commit();
     return result;
 }
@@ -312,10 +320,34 @@ std::vector<Record> Store::query(const Query& q) const {
 }
 
 std::vector<std::string> Store::devices() const {
-    Statement statement(db_, "SELECT DISTINCT device_id FROM activity_segments ORDER BY device_id");
+    // A crash in the first interval can leave only a checkpoint. It must still
+    // be possible to delete that device without starting another recording.
+    Statement statement(db_, "SELECT device_id FROM activity_segments "
+                             "UNION SELECT device_id FROM checkpoints ORDER BY device_id");
     std::vector<std::string> result;
     while (statement.step()) result.push_back(statement.text(0));
     return result;
+}
+
+bool Store::has_checkpoint(const std::string& device) const {
+    if (device.empty()) return scalar(db_, "SELECT EXISTS(SELECT 1 FROM checkpoints)") != 0;
+    Statement pending(db_, "SELECT 1 FROM checkpoints WHERE device_id=?");
+    pending.bind(1, device);
+    return pending.step();
+}
+
+bool Store::is_android(const std::string& device) const {
+    Statement source(db_, "SELECT source FROM activity_segments WHERE device_id=? ORDER BY end_ms DESC LIMIT 1");
+    source.bind(1, device);
+    return source.step() && source.text(0) == "android_usage_events";
+}
+
+Millis Store::count(const std::string& device) const {
+    if (device.empty()) return scalar(db_, "SELECT COUNT(*) FROM activity_segments");
+    Statement total(db_, "SELECT COUNT(*) FROM activity_segments WHERE device_id=?");
+    total.bind(1, device);
+    if (!total.step()) throw std::runtime_error("Cannot read record count");
+    return total.number(0);
 }
 
 std::size_t Store::erase_device(const std::string& device) {
